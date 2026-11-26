@@ -1,5 +1,4 @@
+.tgcloud/
+node_modules/
+graphify-out/
 .env
-__pycache__/
-*.pyc
-backups/
-.pytest_cache/

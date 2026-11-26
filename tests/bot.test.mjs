@@ -1,0 +1,616 @@
+// End-to-end tests of the bot through its real handlers, against the local mock sdk.
+// Run: npm test
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { sqlite, fixtures } from './mock/sdk.js';
+import { ddl } from './mock/sdk_db.js';
+import * as schema from '../tgcloud/schema.js';
+import onMessage from '../tgcloud/handlers/message.js';
+import onCallback from '../tgcloud/handlers/callback_query.js';
+import onChatMember from '../tgcloud/handlers/my_chat_member.js';
+import { parseUsdt, formatUsdt, percentOf, orderTotal, MoneyError } from '../tgcloud/lib/money.js';
+import { normalize, parseInteger, faNum } from '../tgcloud/lib/digits.js';
+import * as R from '../tgcloud/lib/registry.js';
+import { parseTarget } from '../tgcloud/lib/targets.js';
+import { post, transferLegs, acct, InsufficientFunds, DuplicateTx, LedgerError, validateLegs } from '../tgcloud/lib/ledger.js';
+
+for (const t of Object.values(schema)) for (const q of ddl(t)) sqlite.exec(q);
+
+const CTX = { test: true };
+const OWNER = { id: 814256165, first_name: 'AMISEF', username: 'Alferd_NobeL' };
+const A = { id: 900000000001, first_name: 'Ali', username: 'ali_test' };
+const B = { id: 900000000002, first_name: 'Bahar', username: 'bahar_test' };
+const C = { id: 900000000003, first_name: 'Cyrus' };
+
+let mid = 1;
+async function say(from, text, extra = {}) {
+  const out = await onMessage({ message_id: mid++, from, chat: { id: from.id, type: 'private' }, date: 0, text, ...extra }, CTX);
+  return out || [];
+}
+async function tap(from, data) {
+  const out = await onCallback({ id: String(mid++), from, data, message: { message_id: mid++, chat: { id: from.id, type: 'private' } } }, CTX);
+  return out || [];
+}
+const texts = (out) => out.map((o) => o.text || '').join('\n---\n');
+const toasts = (out) => out.filter((o) => o.method === 'answerCallbackQuery').map((o) => o.text).join(' | ');
+const has = (out, s) => assert.ok(texts(out).includes(s) || toasts(out).includes(s), `expected "${s}" in:\n${texts(out)}\n[toasts] ${toasts(out)}`);
+const q1 = (sql, p = {}) => sqlite.prepare(sql).get(p);
+const bal = (acc) => Number(q1('SELECT COALESCE(SUM(amount),0) AS b FROM ledger WHERE account = :a', { ':a': acc }).b);
+
+function invariants() {
+  assert.equal(Number(q1('SELECT COALESCE(SUM(amount),0) AS s FROM ledger').s), 0, 'ledger must sum to zero');
+  const neg = sqlite.prepare("SELECT account, SUM(amount) AS b FROM ledger WHERE account NOT LIKE 'ext:%' AND account <> 'sys:adjust' GROUP BY account HAVING b < 0").all();
+  assert.deepEqual(neg, [], 'no protected account may go negative');
+  const badTx = sqlite.prepare('SELECT tx_key FROM ledger GROUP BY tx_key HAVING SUM(amount) <> 0').all();
+  assert.deepEqual(badTx, [], 'each transaction must balance');
+}
+
+// ------------------------------------------------------------------ pure logic
+
+test('money parsing and formatting', () => {
+  assert.equal(parseUsdt('1'), 1_000_000);
+  assert.equal(parseUsdt('0.015'), 15_000);
+  assert.equal(parseUsdt('۲٫۵'), 2_500_000);
+  assert.equal(parseUsdt('12.5 USDT'), 12_500_000);
+  assert.equal(parseUsdt('0,5'), 500_000);
+  assert.equal(parseUsdt('1,000'), 1_000_000_000);
+  assert.equal(parseUsdt('0.000001'), 1);
+  assert.equal(parseUsdt('-3', { allowNegative: true }), -3_000_000);
+  for (const bad of ['0.0000001', '-1', 'abc', '', '.', '1.2.3', '9999999999']) assert.throws(() => parseUsdt(bad), MoneyError, bad);
+  assert.throws(() => parseUsdt('0', { allowZero: false }), MoneyError);
+  assert.equal(formatUsdt(12_500_000), '12.50 USDT');
+  assert.equal(formatUsdt(15_000), '0.015 USDT');
+  assert.equal(formatUsdt(1_234_567_000_000), '1,234,567.00 USDT');
+  assert.equal(formatUsdt(-1), '-0.000001 USDT');
+  assert.equal(formatUsdt(0, { unit: false }), '0.00');
+  assert.equal(percentOf(1_000_000, '60'), 600_000);
+  assert.equal(percentOf(15_000, '33.3'), 4_995);
+  assert.equal(percentOf(1, '50'), 0);
+  assert.equal(percentOf(10_000_000, '0'), 0);
+  assert.equal(orderTotal(10_000, 1000, 1), 10_000_000);
+  assert.equal(orderTotal(500_000, 1500, 1000), 750_000);
+  assert.equal(orderTotal(1, 1, 1000), 1); // rounds up
+});
+
+test('digits', () => {
+  assert.equal(normalize('۱۲۳٫۵'), '123.5');
+  assert.equal(parseInteger('۱۲۳۴۵۶۷۸۹'), 123456789);
+  assert.equal(parseInteger(' ٤٢ '), 42);
+  assert.throws(() => parseInteger('abc'));
+  assert.throws(() => parseInteger('2.5'));
+  assert.equal(faNum(12345), '۱۲٬۳۴۵');
+});
+
+test('settings registry', () => {
+  const d = (k) => R.getDef(k);
+  assert.equal(R.parseValue(d('guarantee.enabled'), 'روشن'), true);
+  assert.equal(R.parseValue(d('guarantee.enabled'), 'خاموش'), false);
+  assert.equal(R.parseValue(d('order.min_qty'), '۷'), 7);
+  assert.equal(R.parseValue(d('price.per_unit'), '0.02'), 20_000);
+  assert.equal(R.parseValue(d('referral.percent'), '12.5'), '12.5');
+  assert.equal(R.parseValue(d('referral.percent'), '۱۰٪'), '10');
+  assert.deepEqual(R.parseValue(d('ads.banned_categories'), 'قمار, فیشینگ, قمار'), ['قمار', 'فیشینگ']);
+  assert.deepEqual(R.parseValue(d('ads.banned_categories'), 'خالی'), []);
+  assert.equal(R.parseValue(d('bot_start.verify_method'), 'توکن'), 'token');
+  assert.equal(R.parseValue(d('support.username'), '@Rosha_Support'), 'Rosha_Support');
+  assert.equal(R.parseValue(d('deposit.address.tron'), 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE'), 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE');
+  for (const [k, raw] of [
+    ['guarantee.enabled', 'شاید'], ['order.min_qty', '-1'], ['order.min_qty', '2.5'], ['referral.percent', '120'],
+    ['bot_start.verify_method', 'ایمیل'], ['targeting.media_types', 'website'], ['support.username', 'a b'],
+    ['deposit.address.tron', '0x1234'], ['deposit.address.bep20', 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE'],
+  ]) assert.throws(() => R.parseValue(d(k), raw), R.SettingError, `${k}=${raw}`);
+  const price = d('price.per_unit');
+  assert.deepEqual(R.resolve(price), [0, 'default']);
+  assert.deepEqual(R.resolve(price, { g: 5 }), [5, 'g']);
+  assert.deepEqual(R.resolve(price, { g: 5, t: 7 }), [7, 't']);
+  assert.deepEqual(R.resolve(price, { g: 5, t: 7, c: 9 }), [9, 'c']);
+  assert.deepEqual(R.resolve(d('deposit.min.tron'), { g: 3, c: 1 }), [3, 'g']); // global-only ignores lower layers
+  const memberKeys = R.keysForScope(R.ADTYPE, 'member').map((x) => x.key);
+  assert.ok(memberKeys.includes('guarantee.enabled') && !memberKeys.includes('timed_post.hours') && !memberKeys.includes('deposit.min.tron'));
+  for (const def of R.REGISTRY) assert.ok(`a:ed:c:999999999:${R.indexOfKey(def.key)}`.length <= 64);
+});
+
+test('target parsing', () => {
+  assert.deepEqual(parseTarget('@mychannel', 'channel'), { ok: true, value: '@mychannel', username: 'mychannel' });
+  assert.equal(parseTarget('https://t.me/mychannel', 'channel').value, '@mychannel');
+  assert.equal(parseTarget('t.me/+AbCdEf12', 'channel').value, 'https://t.me/+AbCdEf12');
+  assert.equal(parseTarget('https://t.me/mychannel/125', 'post').value, 'https://t.me/mychannel/125');
+  assert.equal(parseTarget('t.me/c/123456/78', 'post').value, 'https://t.me/c/123456/78');
+  assert.equal(parseTarget('@my_shop_bot', 'bot').value, '@my_shop_bot');
+  assert.equal(parseTarget('@mychannel', 'bot').ok, false);
+  assert.equal(parseTarget('@mychannel', 'post').ok, false);
+  assert.equal(parseTarget('hello world', 'channel').ok, false);
+  assert.equal(parseTarget('example.com/x', 'any').value, 'https://example.com/x');
+});
+
+test('ledger posts atomically and idempotently', async () => {
+  assert.throws(() => validateLegs([{ account: 'a', amount: 5 }]), LedgerError);
+  assert.throws(() => validateLegs([{ account: 'a', amount: -5 }, { account: 'b', amount: 4 }]), LedgerError);
+  assert.throws(() => validateLegs([{ account: 'a', amount: -5 }, { account: 'a', amount: 5 }]), LedgerError);
+  assert.throws(() => transferLegs('a', 'a', 5), LedgerError);
+  assert.throws(() => transferLegs('a', 'b', 0), LedgerError);
+  await post({ key: 't:seed', kind: 'adjust', legs: transferLegs(acct.ADJUST, 'u:1:main', 100) });
+  await assert.rejects(post({ key: 't:over', kind: 'transfer', legs: transferLegs('u:1:main', 'u:2:main', 101) }), InsufficientFunds);
+  await post({ key: 't:ok', kind: 'transfer', legs: transferLegs('u:1:main', 'u:2:main', 60) });
+  await assert.rejects(post({ key: 't:ok', kind: 'transfer', legs: transferLegs('u:1:main', 'u:2:main', 10) }), DuplicateTx);
+  await assert.rejects(post({ key: 't:over2', kind: 'transfer', legs: transferLegs('u:1:main', 'u:2:main', 41) }), InsufficientFunds);
+  assert.equal(bal('u:1:main'), 40);
+  assert.equal(bal('u:2:main'), 60);
+  invariants();
+  sqlite.exec("DELETE FROM ledger WHERE account IN ('u:1:main','u:2:main','sys:adjust')");
+});
+
+// ------------------------------------------------------------------ bot flows
+
+test('start, registration, referral, menu', async () => {
+  let out = await say(A, '/start');
+  has(out, 'خوش اومدی');
+  const reply = out[0].reply_markup;
+  assert.ok(reply.keyboard.flat().some((b) => b.text === '🚀 ثبت سفارش جدید'));
+  assert.ok(!reply.keyboard.flat().some((b) => b.text === '🛠 پنل مدیریت'), 'normal user has no admin button');
+  const row = q1('SELECT * FROM users WHERE tg_id = :id', { ':id': A.id });
+  assert.equal(row.first_name, 'Ali');
+  assert.equal(row.username, 'ali_test');
+
+  out = await say(B, `/start ref_${A.id}`);
+  assert.equal(Number(q1('SELECT referrer_id AS r FROM users WHERE tg_id = :id', { ':id': B.id }).r), A.id);
+  // A referral link opened by an existing user changes nothing; self-referral ignored.
+  await say(B, `/start ref_${C.id}`);
+  assert.equal(Number(q1('SELECT referrer_id AS r FROM users WHERE tg_id = :id', { ':id': B.id }).r), A.id);
+  await say(C, `/start ref_${C.id}`);
+  assert.equal(q1('SELECT referrer_id AS r FROM users WHERE tg_id = :id', { ':id': C.id }).r, null);
+
+  // Username change is saved.
+  await say({ ...A, username: 'ali_new' }, '/id');
+  assert.equal(q1('SELECT username FROM users WHERE tg_id = :id', { ':id': A.id }).username, 'ali_new');
+  await say(A, '/id');
+
+  out = await say(OWNER, '/start');
+  assert.ok(out[0].reply_markup.keyboard.flat().some((b) => b.text === '🛠 پنل مدیریت'), 'owner sees admin button');
+
+  for (const btnText of ['👛 کیف پول', '📋 سفارش‌های من', '📊 گزارش‌ها', '💲 تعرفه‌ها', '👥 زیرمجموعه‌گیری', '📢 کانال‌های من', '🧑‍🏫 راهنما', '💬 پشتیبانی']) {
+    out = await say(A, btnText);
+    assert.ok(out.length >= 1, `menu "${btnText}" replied`);
+  }
+  has(await say(A, '👥 زیرمجموعه‌گیری'), `start=ref_${A.id}`);
+  has(await say(A, '💬 پشتیبانی'), 'به‌زودی');
+  has(await say(A, 'blah blah'), 'متوجه نشدم');
+  has(await say(A, '/whatever'), 'نمی‌شناسم');
+  has(await say(A, '/admin'), 'فقط برای مدیران');
+  has(await tap(A, 'a:home'), 'دسترسی ندارید');
+  has(await say(A, '/balance'), '0.00 USDT');
+});
+
+test('admin configures settings', async () => {
+  let out = await say(OWNER, '/admin');
+  has(out, 'پنل مدیریت');
+  has(out, 'مالک ربات');
+  out = await tap(OWNER, 'a:sc:g:-');
+  has(out, 'تنظیمات کل');
+  has(out, '⚠️');
+
+  const set = async (scope, sid, key, value) => {
+    await tap(OWNER, `a:ed:${scope}:${sid}:${R.indexOfKey(key)}`);
+    return say(OWNER, value);
+  };
+  has(await set('g', '-', 'deposit.address.tron', 'not-an-address'), 'معتبر نیست');
+  await say(OWNER, '✖️ انصراف');
+  has(await set('g', '-', 'deposit.address.tron', 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE'), 'ذخیره شد');
+  has(await set('g', '-', 'deposit.min.tron', '5'), 'ذخیره شد');
+  has(await set('g', '-', 'support.username', '@rosha_support'), 'ذخیره شد');
+  has(await set('g', '-', 'referral.percent', '10'), 'ذخیره شد');
+  has(await set('g', '-', 'price.per_unit', '0.005'), 'ذخیره شد');
+  has(await set('t', 'member', 'price.per_unit', '0.01'), 'ذخیره شد');
+  has(await set('t', 'member', 'order.min_qty', '100'), 'ذخیره شد');
+  has(await set('t', 'member', 'order.max_qty', '100000'), 'ذخیره شد');
+  has(await set('t', 'view', 'price.per_unit', '0.5'), 'ذخیره شد');
+  out = await tap(OWNER, `a:k:t:member:${R.indexOfKey('price.per_unit')}`);
+  has(out, '0.01 USDT');
+  has(out, 'نوع تبلیغ');
+  // Bool toggle and clear.
+  const bep = R.indexOfKey('network.bep20.enabled');
+  has(await tap(OWNER, `a:tg:g:-:${bep}`), 'خاموش شد');
+  has(await tap(OWNER, `a:cl:g:-:${bep}`), 'حذف شد');
+  // Global-only key refused at ad type scope.
+  out = await tap(OWNER, `a:k:t:member:${R.indexOfKey('deposit.min.tron')}`);
+  has(out, 'وجود ندارد');
+  const audits = Number(q1('SELECT COUNT(*) AS n FROM audit_log WHERE actor = :a', { ':a': OWNER.id }).n);
+  assert.ok(audits >= 10, 'setting changes are audited');
+  has(await say(A, '💬 پشتیبانی'), '@rosha_support');
+  has(await say(A, '💲 تعرفه‌ها'), '0.01 USDT');
+});
+
+test('deposit request and admin approval', async () => {
+  let out = await tap(A, 'd:new');
+  assert.ok(JSON.stringify(out).includes('d:n:tron'), 'tron offered');
+  assert.ok(!JSON.stringify(out).includes('d:n:bep20'), 'bep20 hidden without address');
+  out = await tap(A, 'd:n:tron');
+  has(out, 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE');
+  has(await say(A, '2'), 'حداقل واریز');
+  has(await say(A, 'abc'), 'معتبر نیست');
+  has(await say(A, '50'), 'TXID');
+  has(await say(A, 'not-a-hash'), 'معتبر نیست');
+  const txid = 'a'.repeat(64);
+  out = await say(A, txid);
+  has(out, 'درخواست واریز ثبت شد');
+  const notifyAdmin = out.find((o) => o.chat_id === OWNER.id);
+  assert.ok(notifyAdmin, 'admin notified');
+  assert.ok(JSON.stringify(notifyAdmin.reply_markup).includes('a:da:1'));
+  // Same TXID again is refused.
+  await tap(A, 'd:n:tron');
+  await say(A, '50');
+  has(await say(A, txid.toUpperCase()), 'قبلاً ثبت شده');
+  await say(A, '/cancel');
+
+  has(await tap(A, 'a:da:1'), 'دسترسی ندارید');
+  out = await tap(OWNER, 'a:da:1');
+  has(out, 'شارژ شد');
+  assert.ok(out.some((o) => o.chat_id === A.id && /کیف پول شما شارژ شد/.test(o.text)), 'user notified');
+  assert.equal(bal(acct.main(A.id)), 50_000_000);
+  has(await tap(OWNER, 'a:da:1'), 'قبلاً بررسی شده'); // no double credit
+  has(await tap(OWNER, 'a:dr:1'), 'قبلاً بررسی شده');
+  assert.equal(bal(acct.main(A.id)), 50_000_000);
+
+  // B deposits 20, C deposits and gets rejected.
+  await tap(B, 'd:n:tron');
+  await say(B, '20');
+  await say(B, 'b'.repeat(64));
+  await tap(OWNER, 'a:da:2');
+  await tap(C, 'd:n:tron');
+  await say(C, '10');
+  await say(C, 'c'.repeat(64));
+  out = await tap(OWNER, 'a:dr:3');
+  has(out, 'رد شد');
+  assert.equal(bal(acct.main(C.id)), 0);
+  has(await tap(A, 'd:list'), '#۱');
+  invariants();
+});
+
+test('order: create, pay, approve, progress, complete, referral commission', async () => {
+  let out = await say(B, '🚀 ثبت سفارش جدید');
+  has(out, '👥 ممبر کانال');
+  has(await tap(B, 'o:t:bot_start'), 'یوزرنیم ربات'); // global price 0.005 is inherited by bot_start
+  has(await tap(B, 'o:t:proxy'), 'یوزرنیم کانال');
+  out = await tap(B, 'o:t:member');
+  has(out, 'یوزرنیم کانال');
+  has(await say(B, 'hello world'), 'فاصله');
+  out = await say(B, '@goodchannel');
+  has(out, 'تعداد');
+  has(await say(B, '50'), 'حداقل تعداد');
+  has(await say(B, '200000'), 'حداکثر تعداد');
+  has(await say(B, 'abc'), 'به عدد');
+  out = await tap(B, 'o:q:1000');
+  has(out, 'توضیحات');
+  out = await tap(B, 'o:skip');
+  has(out, 'پیش‌فاکتور');
+  has(out, '10.00 USDT');
+  out = await tap(B, 'o:ok');
+  has(out, 'سفارش شما ثبت شد');
+  assert.ok(out.some((o) => o.chat_id === OWNER.id && /سفارش جدید/.test(o.text)), 'admin notified');
+  has(await tap(B, 'o:ok'), 'منقضی'); // double tap
+  assert.equal(bal(acct.main(B.id)), 10_000_000);
+  assert.equal(bal(acct.locked(B.id)), 10_000_000);
+
+  out = await tap(B, 'o:list:0');
+  has(out, 'در انتظار تایید');
+  out = await tap(B, 'o:v:1');
+  assert.ok(JSON.stringify(out).includes('o:x:1'), 'pending order can be canceled');
+  has(await tap(A, 'o:v:1'), 'پیدا نشد'); // other users cannot see it
+
+  out = await tap(OWNER, 'a:po:0');
+  has(out, '#۱');
+  out = await tap(OWNER, 'a:oa:1');
+  has(out, 'در حال اجرا');
+  assert.ok(out.some((o) => o.chat_id === B.id && /تایید شد/.test(o.text)));
+  has(await tap(OWNER, 'a:oa:1'), 'دیگر در انتظار نیست');
+  has(await tap(B, 'o:x:1'), 'فقط سفارش در انتظار');
+
+  await tap(OWNER, 'a:op:1');
+  out = await say(OWNER, '500');
+  has(out, 'ثبت شد');
+  has(await tap(B, 'o:v:1'), '۵۰٪');
+
+  out = await tap(OWNER, 'a:od:1');
+  has(out, 'تکمیل شده');
+  assert.ok(out.some((o) => o.chat_id === A.id && /پورسانت/.test(o.text)), 'referrer notified');
+  assert.equal(bal(acct.locked(B.id)), 0);
+  assert.equal(bal(acct.main(A.id)), 51_000_000); // 50 + 10% of 10
+  assert.equal(bal(acct.REVENUE), 9_000_000);
+  has(await tap(OWNER, 'a:od:1'), 'فقط سفارش در حال اجرا');
+  assert.equal(bal(acct.main(A.id)), 51_000_000); // no double commission
+  invariants();
+});
+
+test('order: insufficient funds, cancel with refund, admin reject, reorder, view type', async () => {
+  // C has 0: invoice shows the shortfall and a top-up button, never pays.
+  await tap(C, 'o:new');
+  await tap(C, 'o:t:member');
+  await say(C, 'https://t.me/somechannel');
+  await say(C, '100');
+  let out = await say(C, 'لطفاً سریع شروع شود');
+  has(out, 'موجودی کافی نیست');
+  assert.ok(!JSON.stringify(out).includes('"o:ok"'));
+  await say(C, '/cancel');
+
+  // B orders 500 (5 USDT) then cancels it.
+  await tap(B, 'o:new');
+  await tap(B, 'o:t:member');
+  await say(B, '@goodchannel');
+  await tap(B, 'o:q:500');
+  await tap(B, 'o:skip');
+  await tap(B, 'o:ok');
+  assert.equal(bal(acct.main(B.id)), 5_000_000);
+  out = await tap(B, 'o:x:2');
+  has(out, 'مطمئن هستید');
+  out = await tap(B, 'o:xy:2');
+  has(out, 'لغو شد');
+  assert.equal(bal(acct.main(B.id)), 10_000_000);
+  has(await tap(B, 'o:xy:2'), 'دیگر قابل لغو نیست');
+  assert.equal(bal(acct.main(B.id)), 10_000_000);
+
+  // Reorder from a finished order, then admin rejects with a reason.
+  out = await tap(B, 'o:re:1');
+  has(out, '@goodchannel');
+  await tap(B, 'o:q:100');
+  await say(B, 'note for admin');
+  await tap(B, 'o:ok');
+  assert.equal(bal(acct.main(B.id)), 9_000_000);
+  await tap(OWNER, 'a:or:3');
+  out = await say(OWNER, 'کانال با قوانین مطابقت ندارد');
+  has(out, 'وجه برگشت');
+  assert.ok(out.some((o) => o.chat_id === B.id && /کانال با قوانین مطابقت ندارد/.test(o.text)));
+  assert.equal(bal(acct.main(B.id)), 10_000_000);
+
+  // View order: post link required; 1500 views at 0.5 per 1000 = 0.75.
+  await tap(A, 'o:new');
+  await tap(A, 'o:t:view');
+  has(await say(A, '@goodchannel'), 'لینک پست');
+  await say(A, 'https://t.me/goodchannel/42');
+  await say(A, '1500');
+  out = await tap(A, 'o:skip');
+  has(out, '0.75 USDT');
+  await say(A, '/cancel');
+  invariants();
+});
+
+test('transfers and charity', async () => {
+  let out = await tap(A, 'w:tr');
+  has(out, 'گیرنده');
+  has(await say(A, String(A.id)), 'نمی‌توانید به خودتان');
+  has(await say(A, '123456'), 'پیدا نشد');
+  out = await say(A, '@bahar_test');
+  has(out, 'Bahar'.length ? 'bahar_test' : '');
+  has(await say(A, '1000'), 'موجودی کافی نیست');
+  out = await say(A, '5');
+  has(out, 'تایید انتقال');
+  out = await tap(A, 'w:trok');
+  has(out, 'انتقال انجام شد');
+  assert.ok(out.some((o) => o.chat_id === B.id && /واریز جدید/.test(o.text)));
+  has(await tap(A, 'w:trok'), 'منقضی');
+  assert.equal(bal(acct.main(A.id)), 46_000_000);
+  assert.equal(bal(acct.main(B.id)), 15_000_000);
+
+  // Pick recipient through the native user picker (users_shared).
+  await tap(B, 'w:tr');
+  await say(B, '', { text: undefined, users_shared: { request_id: 1, users: [{ user_id: A.id }] } });
+  await say(B, '1');
+  await tap(B, 'w:trok');
+  assert.equal(bal(acct.main(A.id)), 47_000_000);
+
+  // Cancel mid-way via inline button.
+  await tap(A, 'w:tr');
+  await say(A, String(B.id));
+  out = await tap(A, 'x');
+  has(out, 'لغو شد');
+  has(await say(A, '5'), 'متوجه نشدم');
+
+  await tap(A, 'w:ch');
+  await say(A, '2');
+  out = await tap(A, 'w:chok');
+  has(out, 'خیریه');
+  assert.equal(bal(acct.CHARITY), 2_000_000);
+
+  out = await tap(A, 'w:h:0');
+  has(out, 'انتقال وجه');
+  has(out, 'کمک به خیریه');
+  invariants();
+});
+
+test('checks: issue, redeem by link, no double redeem, cancel', async () => {
+  let out = await tap(A, 'k:menu');
+  has(out, 'صدور چک');
+  await tap(A, 'k:new');
+  has(await say(A, '999'), 'موجودی کافی نیست');
+  await say(A, '3');
+  out = await tap(A, 'k:ok');
+  has(out, 'چک صادر شد');
+  const code = q1('SELECT code FROM checks ORDER BY id DESC LIMIT 1').code;
+  assert.match(code, /^[A-Z2-9]{10}$/);
+  assert.equal(bal(acct.main(A.id)), 42_000_000);
+  assert.equal(bal(acct.CHECKS), 3_000_000);
+
+  has(await say(A, `/start chk_${code}`), 'خودتان صادر کرده‌اید');
+  out = await say(C, `/start chk_${code}`);
+  has(out, 'چک نقد شد');
+  assert.equal(bal(acct.main(C.id)), 3_000_000);
+  has(await say(B, `/start chk_${code}`), 'قبلاً نقد');
+  await tap(B, 'k:red');
+  has(await say(B, 'NOSUCHCODE'), 'پیدا نشد');
+
+  // Issue another and cancel it.
+  await tap(A, 'k:new');
+  await say(A, '1');
+  await tap(A, 'k:ok');
+  const id = Number(q1('SELECT id FROM checks ORDER BY id DESC LIMIT 1').id);
+  has(await tap(B, `k:c:${id}`), 'پیدا نشد');
+  out = await tap(A, `k:c:${id}`);
+  has(out, 'برگشت');
+  assert.equal(bal(acct.main(A.id)), 42_000_000);
+  has(await tap(A, `k:c:${id}`), 'دیگر فعال نیست');
+  assert.equal(bal(acct.CHECKS), 0);
+  invariants();
+});
+
+test('channels: add, duplicate, unknown, order from saved channel, delete', async () => {
+  await tap(A, 'c:add');
+  has(await say(A, '@nochannelhere'), 'پیدا نشد');
+  let out = await say(A, '@goodchannel');
+  has(out, 'ذخیره شد');
+  await tap(A, 'c:add');
+  has(await say(A, 'https://t.me/GoodChannel'), 'قبلاً');
+  out = await say(A, '📢 کانال‌های من');
+  has(out, 'Good Channel');
+  const chId = Number(q1('SELECT id FROM channels WHERE user_id = :u', { ':u': A.id }).id);
+  out = await tap(A, `o:ch:${chId}`);
+  has(out, '@goodchannel');
+  out = await tap(A, 'o:t:member');
+  has(out, 'تعداد'); // target was preset, straight to quantity
+  await say(A, '/cancel');
+  // Forwarded post from a channel adds it too.
+  sqlite.exec('DELETE FROM channels');
+  await tap(A, 'c:add');
+  out = await say(A, '', { text: undefined, forward_origin: { type: 'channel', chat: { id: -1001234567890, username: 'goodchannel', type: 'channel' } } });
+  has(out, 'ذخیره شد');
+  out = await tap(A, `c:del:${Number(q1('SELECT id FROM channels').id)}`);
+  has(out, 'حذف شد');
+  assert.equal(Number(q1('SELECT COUNT(*) AS n FROM channels').n), 0);
+});
+
+test('admin: user lookup, adjust balance, ban/unban, message user', async () => {
+  await tap(OWNER, 'a:u');
+  let out = await say(OWNER, '@ali_test');
+  has(out, 'اطلاعات کاربر');
+  has(out, String(A.id));
+  has(out, '@ali_test');
+
+  await tap(OWNER, `a:uj:${C.id}`);
+  has(await say(OWNER, 'abc'), 'معتبر نیست');
+  await say(OWNER, '-100');
+  await say(OWNER, 'تست کاهش');
+  out = await tap(OWNER, 'a:ujok');
+  has(out, 'کافی نیست');
+  assert.equal(bal(acct.main(C.id)), 3_000_000);
+
+  await tap(OWNER, `a:uj:${C.id}`);
+  await say(OWNER, '7');
+  has(await say(OWNER, 'no'), 'کامل‌تر');
+  await say(OWNER, 'جبران خطای واریز');
+  out = await tap(OWNER, 'a:ujok');
+  has(out, 'موجودی اصلاح شد');
+  assert.equal(bal(acct.main(C.id)), 10_000_000);
+  has(await tap(OWNER, 'a:ujok'), 'منقضی');
+
+  await tap(OWNER, `a:ub:${C.id}`);
+  has(await say(C, '/start'), 'مسدود');
+  has(await tap(C, 'w:menu'), 'مسدود');
+  await tap(OWNER, `a:ub:${C.id}`);
+  has(await say(C, '/start'), 'خوش اومدی');
+  has(await tap(OWNER, `a:ub:${OWNER.id}`), 'نمی‌توانید');
+
+  await tap(OWNER, `a:um:${A.id}`);
+  out = await say(OWNER, 'سلام، سفارشتان در صف است');
+  assert.ok(out.some((o) => o.method === 'copyMessage' && o.chat_id === A.id));
+  invariants();
+});
+
+test('admin management: list shows name, id, username; owner adds and removes', async () => {
+  let out = await tap(OWNER, 'a:adm');
+  has(out, 'AMISEF');
+  has(out, '@Alferd_NobeL');
+  has(out, String(OWNER.id));
+  has(out, 'مالک');
+
+  // Add by user picker (with name/username from Telegram).
+  await tap(OWNER, 'a:ada');
+  out = await say(OWNER, '', { text: undefined, users_shared: { request_id: 2, users: [{ user_id: A.id, first_name: 'Ali', username: 'ali_new' }] } });
+  has(out, 'به مدیران اضافه شد');
+  assert.ok(out.some((o) => o.chat_id === A.id && /مدیر ربات اضافه شدید/.test(o.text)));
+  out = await tap(OWNER, 'a:adm');
+  has(out, 'Ali');
+  has(out, '@ali_new');
+  has(out, String(A.id));
+
+  // Add by numeric id of someone who never started the bot (stored with id).
+  await tap(OWNER, 'a:ada');
+  out = await say(OWNER, '900000000077');
+  has(out, 'به مدیران اضافه شد');
+  assert.ok(q1('SELECT is_admin FROM users WHERE tg_id = 900000000077').is_admin === 1);
+
+  // A (admin, not owner) can open the panel but not manage admins.
+  out = await say(A, '🛠 پنل مدیریت');
+  has(out, 'پنل مدیریت');
+  has(await tap(A, 'a:ada'), 'فقط مالک');
+  has(await tap(A, `a:adr:${OWNER.id}`), 'فقط مالک');
+  has(await tap(OWNER, `a:adr:${OWNER.id}`), 'قابل حذف نیست');
+
+  out = await tap(OWNER, `a:adr:${A.id}`);
+  has(out, 'حذف شد');
+  has(await say(A, '/admin'), 'فقط برای مدیران');
+  await tap(OWNER, 'a:adr:900000000077');
+});
+
+test('admin: broadcast, stats, campaign settings, blocked users', async () => {
+  await onChatMember({ chat: { id: C.id, type: 'private' }, from: C, new_chat_member: { status: 'kicked', user: { id: 1 } } }, CTX);
+  assert.equal(q1('SELECT blocked FROM users WHERE tg_id = :id', { ':id': C.id }).blocked, 1);
+  await tap(OWNER, 'a:bc');
+  let out = await say(OWNER, 'اطلاعیه تست');
+  has(out, 'ارسال شود');
+  out = await tap(OWNER, 'a:bcok');
+  const copies = out.filter((o) => o.method === 'copyMessage').map((o) => o.chat_id);
+  assert.ok(copies.includes(A.id) && copies.includes(B.id) && !copies.includes(C.id), 'blocked users are skipped');
+  has(out, 'ارسال تمام شد');
+  has(await tap(OWNER, 'a:bcok'), 'منقضی');
+
+  out = await tap(OWNER, 'a:st');
+  has(out, 'آمار ربات');
+  has(out, '9.00 USDT'); // revenue
+
+  await tap(OWNER, 'a:cmp');
+  has(await say(OWNER, '999'), 'پیدا نشد');
+  out = await say(OWNER, '1');
+  has(out, 'سفارش #۱');
+  out = await tap(OWNER, 'a:sc:c:1');
+  has(out, 'کمپین #۱');
+  await tap(OWNER, `a:ed:c:1:${R.indexOfKey('guarantee.days')}`);
+  has(await say(OWNER, '30'), 'ذخیره شد');
+  out = await tap(OWNER, 'a:pd:0');
+  has(out, 'موردی نیست');
+  out = await tap(OWNER, 'a:ao:0');
+  has(out, 'موردی نیست');
+  out = await say(A, '📊 گزارش‌ها');
+  has(out, 'گزارش حساب');
+});
+
+test('robustness: odd updates, stale buttons, groups', async () => {
+  assert.equal(await onMessage({ message_id: 1, from: A, chat: { id: -100, type: 'group' }, text: '/start' }, CTX), undefined);
+  assert.equal(await onMessage({ message_id: 1, from: { id: 5, is_bot: true }, chat: { id: 5, type: 'private' }, text: 'x' }, CTX), undefined);
+  let out = await say(A, '', { text: undefined, photo: [{ file_id: 'x' }] });
+  has(out, 'متوجه نشدم');
+  has(await tap(A, 'o:skip'), 'منقضی');
+  has(await tap(A, 'o:q:100'), 'منقضی');
+  has(await tap(A, 'k:ok'), 'منقضی');
+  out = await tap(A, 'zz:unknown');
+  assert.ok(out.some((o) => o.method === 'answerCallbackQuery'), 'every callback is answered');
+  out = await tap(A, 'w:h:999');
+  has(out, 'هنوز تراکنشی');
+  // Pressing a menu button mid-form cancels the form.
+  await tap(A, 'w:tr');
+  out = await say(A, '💲 تعرفه‌ها');
+  has(out, 'تعرفه');
+  has(await say(A, '12345'), 'متوجه نشدم');
+  invariants();
+});
+
+test('test-data purge removes only test users', async () => {
+  const before = Number(q1('SELECT COUNT(*) AS n FROM users WHERE tg_id < 900000000000').n);
+  await onMessage({ message_id: 1, from: A, chat: { id: A.id, type: 'private' }, text: '/__purge_test' }, CTX);
+  assert.equal(Number(q1('SELECT COUNT(*) AS n FROM users WHERE tg_id >= 900000000000').n), 0);
+  assert.equal(Number(q1('SELECT COUNT(*) AS n FROM users').n), before);
+  invariants();
+  // A real update (ctx.update present) never purges.
+  await onMessage({ message_id: 1, from: OWNER, chat: { id: OWNER.id, type: 'private' }, text: '/__purge_test' }, { update: {} , test: true });
+  assert.equal(Number(q1('SELECT COUNT(*) AS n FROM users').n), before);
+});
+
+export { fixtures };

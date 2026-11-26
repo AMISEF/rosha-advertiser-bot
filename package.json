@@ -1,0 +1,18 @@
+{
+  "name": "RoshaAgencybot",
+  "private": true,
+  "devDependencies": {
+    "@tgcloud/cli": "^0.2.0"
+  },
+  "scripts": {
+    "deploy": "tgcloud push",
+    "migrate": "tgcloud migrate",
+    "status": "tgcloud status",
+    "test": "node --import ./tests/loader.mjs --test --test-concurrency=1 tests/bot.test.mjs",
+    "run": "tgcloud run"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "type": "module"
+}
