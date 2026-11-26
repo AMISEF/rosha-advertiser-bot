@@ -1,4 +1,4 @@
-// Random identifiers: idempotency keys and check codes.
+// Random identifiers: idempotency keys.
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I to avoid misreading
 

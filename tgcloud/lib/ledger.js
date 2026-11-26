@@ -25,9 +25,7 @@ export const acct = {
   main: (tgId) => `u:${tgId}:main`,
   locked: (tgId) => `u:${tgId}:locked`,
   REVENUE: 'sys:revenue',
-  CHARITY: 'sys:charity',
   ADJUST: 'sys:adjust',
-  CHECKS: 'sys:checks',
   ext: (network) => `ext:${network}`,
 };
 
@@ -132,12 +130,8 @@ export async function sumKind(tgId, kind) {
 export const KIND_LABELS = {
   deposit: '💵 شارژ کیف پول',
   transfer: '💸 انتقال وجه',
-  charity: '🕊 کمک به خیریه',
   adjust: '🛠 اصلاح توسط مدیریت',
   order_lock: '🔒 رزرو هزینه سفارش',
   order_refund: '↩️ بازگشت وجه سفارش',
   ref_commission: '🎁 پورسانت زیرمجموعه',
-  check_issue: '🧾 صدور چک',
-  check_redeem: '🧾 نقد کردن چک',
-  check_cancel: '🧾 ابطال چک',
 };

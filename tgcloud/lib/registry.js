@@ -49,7 +49,6 @@ export const REGISTRY = [
   def('referral.percent', 'درصد معرف', 'درصدی از هزینه سفارش تکمیل‌شده زیرمجموعه که به معرف می‌رسد (از سهم پلتفرم)', 'percent', '0', GLOBAL_ONLY),
   def('support.username', 'یوزرنیم پشتیبانی', 'یوزرنیم تلگرام پشتیبانی، بدون @', 'username', '', GLOBAL_ONLY, { required: true }),
   def('transfer.enabled', 'انتقال وجه بین کاربران', 'امکان انتقال موجودی به کاربر دیگر', 'bool', true, GLOBAL_ONLY),
-  def('check.enabled', 'چک (حواله)', 'امکان صدور و نقد کردن چک', 'bool', true, GLOBAL_ONLY),
   def('ads.categories', 'دسته‌بندی‌ها', 'دسته‌هایی که رسانه‌ها و کمپین‌ها انتخاب می‌کنند', 'str_list', ['عمومی', 'سرگرمی', 'آموزشی', 'خبری', 'فروشگاهی', 'فناوری', 'مالی و کریپتو'], GLOBAL_ONLY),
   def('ads.banned_categories', 'دسته‌های ممنوع', 'تبلیغ در این موضوع‌ها پذیرفته نمی‌شود', 'str_list', [], GLOBAL_ONLY),
   // ---- per ad type, overridable per campaign ----

@@ -350,8 +350,6 @@ async function stats(c) {
       `   • موجودی کاربران: ${formatUsdt(Number(sums.main))}\n` +
       `   • رزرو سفارش‌ها: ${formatUsdt(Number(sums.locked))}\n` +
       `   • درآمد پلتفرم: <b>${formatUsdt(s[acct.REVENUE] || 0)}</b>\n` +
-      `   • صندوق خیریه: ${formatUsdt(s[acct.CHARITY] || 0)}\n` +
-      `   • چک‌های نقدنشده: ${formatUsdt(s[acct.CHECKS] || 0)}\n` +
       `   • واریزهای تاییدشده: ${faNum(deps.n)} مورد، ${formatUsdt(Number(deps.s))}`,
     { reply_markup: kb([[btn('🔄 بروزرسانی', 'a:st'), btn('🔙 پنل', 'a:home')]]) },
   );

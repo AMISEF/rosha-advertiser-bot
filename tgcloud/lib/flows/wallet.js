@@ -1,4 +1,4 @@
-// Wallet: balance, history, transfer between users, charity.
+// Wallet: balance, history, transfer between users.
 
 import { btn, kb, esc, LINE, faDate, pager, mainMenu, pickUserKeyboard } from '../ui.js';
 import { LIMITS } from '../config.js';
@@ -13,7 +13,7 @@ import { newKey } from '../ids.js';
 export const CANCEL_ROW = [btn('✖️ انصراف', 'x')];
 
 export async function walletMenu(c, { edit = false } = {}) {
-  const [bal, s] = await Promise.all([balances(c.user.tgId), getSettings(['transfer.enabled', 'check.enabled'])]);
+  const [bal, s] = await Promise.all([balances(c.user.tgId), getSettings(['transfer.enabled'])]);
   const text =
     `👛 <b>کیف پول شما</b>\n\n` +
     `💰 موجودی قابل استفاده:\n` +
@@ -21,13 +21,11 @@ export async function walletMenu(c, { edit = false } = {}) {
     `🔒 رزرو سفارش‌های باز: ${formatUsdt(bal.locked)}\n` +
     `${LINE}\n` +
     `🆔 آیدی کیف پول: <code>${c.user.tgId}</code>`;
-  const row2 = [];
-  if (s['transfer.enabled']) row2.push(btn('💸 انتقال وجه', 'w:tr'));
-  if (s['check.enabled']) row2.push(btn('🧾 چک', 'k:menu'));
+  const row2 = [btn('📜 تراکنش‌ها', 'w:h:0')];
+  if (s['transfer.enabled']) row2.unshift(btn('💸 انتقال وجه', 'w:tr'));
   const markup = kb([
     [btn('💵 شارژ کیف پول', 'd:new')],
     row2,
-    [btn('📜 تراکنش‌ها', 'w:h:0'), btn('🕊 خیریه', 'w:ch')],
     [btn('🔄 بروزرسانی', 'w:menu')],
   ]);
   if (edit) await c.io.edit(text, { reply_markup: markup });
@@ -129,21 +127,6 @@ export async function onState(c, msg) {
       { reply_markup: kb([[btn('✅ تایید و انتقال', 'w:trok'), btn('❌ انصراف', 'x')]]) },
     );
   }
-  if (state === 'char.amt') {
-    let amount;
-    try {
-      amount = parseUsdt(msg.text, { allowZero: false });
-    } catch (e) {
-      if (e instanceof MoneyError) return c.io.send(`⚠️ ${e.message}. دوباره بنویسید:`);
-      throw e;
-    }
-    const bal = await balances(c.user.tgId);
-    if (amount > bal.main) return c.io.send(`⚠️ موجودی کافی نیست (${formatUsdt(bal.main)}). مبلغ کمتری بنویسید:`);
-    await setSession(c.user.tgId, 'char.cf', { amount, key: newKey('ch') });
-    return c.io.send(`🕊 اهدای <b>${formatUsdt(amount)}</b> به صندوق خیریه؟`, {
-      reply_markup: kb([[btn('✅ تایید اهدا', 'w:chok'), btn('❌ انصراف', 'x')]]),
-    });
-  }
   return false;
 }
 
@@ -181,42 +164,6 @@ export async function transferConfirm(c) {
   );
 }
 
-// ------------------------------------------------------------ charity
-
-export async function charityStart(c) {
-  await c.io.toast();
-  const bal = await balances(c.user.tgId);
-  await setSession(c.user.tgId, 'char.amt');
-  await c.io.send(
-    `🕊 <b>کمک به خیریه</b>\n\n` +
-      `مبلغی که می‌خواهید به صندوق خیریه اهدا کنید را به USDT بنویسید.\n\n` +
-      `💰 موجودی قابل استفاده: ${formatUsdt(bal.main)}`,
-    { reply_markup: kb([CANCEL_ROW]) },
-  );
-}
-
-export async function charityConfirm(c) {
-  const { state, data } = c.session;
-  if (state !== 'char.cf') return c.io.toast('⌛️ این درخواست منقضی شده.', true);
-  await clearSession(c.user.tgId);
-  try {
-    await post({
-      key: data.key,
-      kind: 'charity',
-      legs: transferLegs(acct.main(c.user.tgId), acct.CHARITY, data.amount),
-      actor: c.user.tgId,
-    });
-  } catch (e) {
-    if (e instanceof InsufficientFunds) return c.io.edit('❌ موجودی کافی نیست.');
-    if (e instanceof DuplicateTx) return c.io.toast('قبلاً ثبت شده ✅', true);
-    throw e;
-  }
-  await c.io.toast('🤍 ممنون');
-  await c.io.edit(`✅ <b>${formatUsdt(data.amount)}</b> به صندوق خیریه اهدا شد.\n\nممنون از همراهی شما 🤍`, {
-    reply_markup: kb([[btn('👛 کیف پول', 'w:menu')]]),
-  });
-}
-
 export async function onCallback(c, parts) {
   const [, action, arg] = parts;
   if (action === 'menu') {
@@ -229,7 +176,5 @@ export async function onCallback(c, parts) {
   }
   if (action === 'tr') return transferStart(c);
   if (action === 'trok') return transferConfirm(c);
-  if (action === 'ch') return charityStart(c);
-  if (action === 'chok') return charityConfirm(c);
   return c.io.toast();
 }

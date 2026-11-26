@@ -11,7 +11,6 @@ import { run } from './db.js';
 import * as common from './flows/common.js';
 import * as wallet from './flows/wallet.js';
 import * as deposit from './flows/deposit.js';
-import * as checks from './flows/checks.js';
 import * as channels from './flows/channels.js';
 import * as orders from './flows/orders.js';
 import * as admin from './flows/admin.js';
@@ -20,7 +19,7 @@ const BANNED = '⛔️ حساب شما مسدود شده است.\nبرای پی�
 
 // State prefix -> flow that owns it.
 const STATE_OWNERS = [
-  ['tr.', wallet], ['char.', wallet], ['dep.', deposit], ['chk.', checks],
+  ['tr.', wallet], ['dep.', deposit],
   ['ch.', channels], ['ord.', orders], ['a.', admin],
 ];
 
@@ -37,7 +36,6 @@ async function startCommand(c, args) {
     if (Number.isSafeInteger(ref) && ref > 0) await setReferrer(c.user, ref);
   }
   await common.home(c, { greet: true });
-  if (args && args.startsWith('chk_')) await checks.redeem(c, args.slice(4));
 }
 
 async function menuButton(c, text) {
@@ -88,7 +86,6 @@ async function purgeTestData(io) {
   for (const q of [
     'DELETE FROM campaigns WHERE user_id >= :min',
     'DELETE FROM deposits WHERE user_id >= :min',
-    'DELETE FROM checks WHERE creator_id >= :min',
     'DELETE FROM channels WHERE user_id >= :min',
     'DELETE FROM sessions WHERE tg_id >= :min',
     'DELETE FROM audit_log WHERE actor >= :min',
@@ -158,7 +155,6 @@ export async function handleCallback(cq, ctx) {
       await common.support(c);
     } else if (ns === 'w') await wallet.onCallback(c, parts);
     else if (ns === 'd') await deposit.onCallback(c, parts);
-    else if (ns === 'k') await checks.onCallback(c, parts);
     else if (ns === 'c') await channels.onCallback(c, parts);
     else if (ns === 'o') await orders.onCallback(c, parts);
     else if (ns === 'a') await admin.onCallback(c, parts);

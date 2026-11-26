@@ -94,7 +94,7 @@ export const deposits = table('deposits', {
   userIdx: index('idx_deposits_user').on(t.userId, t.id),
 }));
 
-// Gift/payment checks: the amount sits in sys:checks until redeemed or canceled.
+// Removed feature (checks). Kept only so `tgcloud migrate` drops the table.
 export const checks = table('checks', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   code: text('code').notNull(),
@@ -107,7 +107,7 @@ export const checks = table('checks', {
 }, (t) => ({
   codeUq: uniqueIndex('uq_checks_code').on(t.code),
   creatorIdx: index('idx_checks_creator').on(t.creatorId, t.id),
-}));
+})).deprecated('check feature removed');
 
 export const channels = table('channels', {
   id: integer('id').primaryKey({ autoIncrement: true }),

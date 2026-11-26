@@ -374,7 +374,7 @@ test('order: insufficient funds, cancel with refund, admin reject, reorder, view
   invariants();
 });
 
-test('transfers and charity', async () => {
+test('transfers', async () => {
   let out = await tap(A, 'w:tr');
   has(out, 'گیرنده');
   has(await say(A, String(A.id)), 'نمی‌توانید به خودتان');
@@ -405,50 +405,8 @@ test('transfers and charity', async () => {
   has(out, 'لغو شد');
   has(await say(A, '5'), 'متوجه نشدم');
 
-  await tap(A, 'w:ch');
-  await say(A, '2');
-  out = await tap(A, 'w:chok');
-  has(out, 'خیریه');
-  assert.equal(bal(acct.CHARITY), 2_000_000);
-
   out = await tap(A, 'w:h:0');
   has(out, 'انتقال وجه');
-  has(out, 'کمک به خیریه');
-  invariants();
-});
-
-test('checks: issue, redeem by link, no double redeem, cancel', async () => {
-  let out = await tap(A, 'k:menu');
-  has(out, 'صدور چک');
-  await tap(A, 'k:new');
-  has(await say(A, '999'), 'موجودی کافی نیست');
-  await say(A, '3');
-  out = await tap(A, 'k:ok');
-  has(out, 'چک صادر شد');
-  const code = q1('SELECT code FROM checks ORDER BY id DESC LIMIT 1').code;
-  assert.match(code, /^[A-Z2-9]{10}$/);
-  assert.equal(bal(acct.main(A.id)), 42_000_000);
-  assert.equal(bal(acct.CHECKS), 3_000_000);
-
-  has(await say(A, `/start chk_${code}`), 'خودتان صادر کرده‌اید');
-  out = await say(C, `/start chk_${code}`);
-  has(out, 'چک نقد شد');
-  assert.equal(bal(acct.main(C.id)), 3_000_000);
-  has(await say(B, `/start chk_${code}`), 'قبلاً نقد');
-  await tap(B, 'k:red');
-  has(await say(B, 'NOSUCHCODE'), 'پیدا نشد');
-
-  // Issue another and cancel it.
-  await tap(A, 'k:new');
-  await say(A, '1');
-  await tap(A, 'k:ok');
-  const id = Number(q1('SELECT id FROM checks ORDER BY id DESC LIMIT 1').id);
-  has(await tap(B, `k:c:${id}`), 'پیدا نشد');
-  out = await tap(A, `k:c:${id}`);
-  has(out, 'برگشت');
-  assert.equal(bal(acct.main(A.id)), 42_000_000);
-  has(await tap(A, `k:c:${id}`), 'دیگر فعال نیست');
-  assert.equal(bal(acct.CHECKS), 0);
   invariants();
 });
 
@@ -490,7 +448,7 @@ test('admin: user lookup, adjust balance, ban/unban, message user', async () => 
   await say(OWNER, 'تست کاهش');
   out = await tap(OWNER, 'a:ujok');
   has(out, 'کافی نیست');
-  assert.equal(bal(acct.main(C.id)), 3_000_000);
+  assert.equal(bal(acct.main(C.id)), 0);
 
   await tap(OWNER, `a:uj:${C.id}`);
   await say(OWNER, '7');
@@ -498,7 +456,7 @@ test('admin: user lookup, adjust balance, ban/unban, message user', async () => 
   await say(OWNER, 'جبران خطای واریز');
   out = await tap(OWNER, 'a:ujok');
   has(out, 'موجودی اصلاح شد');
-  assert.equal(bal(acct.main(C.id)), 10_000_000);
+  assert.equal(bal(acct.main(C.id)), 7_000_000);
   has(await tap(OWNER, 'a:ujok'), 'منقضی');
 
   await tap(OWNER, `a:ub:${C.id}`);
@@ -589,7 +547,6 @@ test('robustness: odd updates, stale buttons, groups', async () => {
   has(out, 'متوجه نشدم');
   has(await tap(A, 'o:skip'), 'منقضی');
   has(await tap(A, 'o:q:100'), 'منقضی');
-  has(await tap(A, 'k:ok'), 'منقضی');
   out = await tap(A, 'zz:unknown');
   assert.ok(out.some((o) => o.method === 'answerCallbackQuery'), 'every callback is answered');
   out = await tap(A, 'w:h:999');

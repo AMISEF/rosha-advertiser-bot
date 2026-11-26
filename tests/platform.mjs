@@ -70,7 +70,7 @@ function step(label, who, input, expect = [], capture = null) {
 }
 
 const TRON = 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE';
-const idx = { addr: 2, min: 4, ref: 6, support: 7, price: 12, minq: 13 };
+const idx = { addr: 2, min: 4, ref: 6, support: 7, price: 11, minq: 12 };
 
 step('purge test data (clean start)', U1, '/__purge_test');
 step('owner /start', OWNER, '/start', ['خوش اومدی', 'پنل مدیریت']);
@@ -134,16 +134,8 @@ step('U1 transfer start', U1, 'cb:w:tr', ['گیرنده']);
 step('U1 recipient by username', U1, '@rosha_test_u2', ['rosha_test_u2', 'موجودی قابل انتقال']);
 step('U1 amount', U1, '2', ['تایید انتقال']);
 step('U1 confirms', U1, 'cb:w:trok', ['انتقال انجام شد', 'واریز جدید']);
-step('U1 charity start', U1, 'cb:w:ch', ['خیریه']);
-step('U1 charity amount', U1, '1', ['اهدای']);
-step('U1 charity confirm', U1, 'cb:w:chok', ['اهدا شد']);
-step('U1 issue check', U1, 'cb:k:new', ['صدور چک']);
-step('U1 check amount', U1, '3', ['تایید صدور چک']);
-step('U1 check confirm', U1, 'cb:k:ok', ['چک صادر شد'], { code: /start=chk_([A-Z2-9]{10})/ });
-step('U2 redeems by link', U2, '/start chk_{code}', ['چک نقد شد', 'نقد شد']);
-step('U1 cannot redeem again', U1, '/start chk_{code}', ['قبلاً نقد']);
-step('U1 balance 15', U1, '/balance', ['15.00 USDT']);
-step('U1 history', U1, 'cb:w:h:0', ['صدور چک', 'انتقال وجه', 'پورسانت زیرمجموعه']);
+step('U1 balance 19', U1, '/balance', ['19.00 USDT']);
+step('U1 history', U1, 'cb:w:h:0', ['انتقال وجه', 'پورسانت زیرمجموعه']);
 
 step('U1 add channel form', U1, 'cb:c:add', ['افزودن کانال']);
 step('U1 adds @telegram (real getChat)', U1, '@telegram', ['ذخیره شد']);

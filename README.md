@@ -11,9 +11,8 @@
 | --- | --- |
 | 🚀 ثبت سفارش | ۶ نوع تبلیغ (ممبر، بازدید، استارت ربات، پست زمان‌دار، تلگرام ادز، پروکسی) ← مقصد ← تعداد ← توضیحات ← پیش‌فاکتور ← پرداخت از کیف پول |
 | 📋 سفارش‌های من | وضعیت، نوار پیشرفت، لغو سفارش در انتظار (بازگشت کامل وجه)، سفارش مجدد |
-| 👛 کیف پول | موجودی، تراکنش‌ها (صفحه‌بندی)، انتقال وجه (آیدی، یوزرنیم یا انتخاب از مخاطبین)، خیریه |
+| 👛 کیف پول | موجودی، تراکنش‌ها (صفحه‌بندی)، انتقال وجه (آیدی، یوزرنیم یا انتخاب از مخاطبین) |
 | 💵 شارژ USDT | TRC20 و BEP20؛ کاربر هش تراکنش را می‌فرستد و مدیر با یک دکمه تایید می‌کند |
-| 🧾 چک | صدور چک از موجودی، نقد کردن با کد یا لینک، ابطال چک نقدنشده |
 | 📢 کانال‌های من | ذخیره کانال (با یوزرنیم یا فوروارد پست)؛ بررسی واقعی با `getChat`؛ سفارش با یک کلیک |
 | 👥 زیرمجموعه‌گیری | لینک اختصاصی، دکمه اشتراک‌گذاری، پورسانت خودکار از سفارش‌های تکمیل‌شده |
 | 📊 گزارش‌ها | خلاصه سفارش‌ها و وضعیت مالی کاربر |
@@ -42,7 +41,7 @@
 
 ```
 tgcloud/
-  schema.js              جدول‌ها (users, sessions, ledger, settings, campaigns, deposits, checks, channels, audit_log)
+  schema.js              جدول‌ها (users, sessions, ledger, settings, campaigns, deposits, channels, audit_log)
   handlers/              message, callback_query, my_chat_member
   lib/
     router.js            مسیریابی دستورها، دکمه‌ها، فرم‌ها و کالبک‌ها
@@ -52,10 +51,10 @@ tgcloud/
     registry.js          تعریف همه تنظیمات
     settings.js          خواندن و نوشتن تنظیمات سه‌لایه
     users.js session.js money.js digits.js targets.js ui.js ids.js db.js config.js
-    flows/               common, wallet, deposit, checks, channels, orders, admin
+    flows/               common, wallet, deposit, channels, orders, admin
 tests/
   bot.test.mjs           تست کامل محلی (sdk شبیه‌سازی‌شده روی node:sqlite)
-  platform.mjs           ۹۰ مرحله تست روی ربات مستقر‌شده
+  platform.mjs           ۸۰+ مرحله تست روی ربات مستقر‌شده
 ```
 
 ### 💰 پول
