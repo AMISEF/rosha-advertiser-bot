@@ -15,6 +15,7 @@ export const users = table('users', {
   isBanned: integer('is_banned').notNull().default(0),
   isAdmin: integer('is_admin').notNull().default(0),
   blocked: integer('blocked').notNull().default(0), // user blocked the bot
+  source: text('source'),
   createdAt: integer('created_at').notNull().default(0),
   lastSeenAt: integer('last_seen_at').notNull().default(0),
 }, (t) => ({
@@ -70,6 +71,10 @@ export const campaigns = table('campaigns', {
   per: integer('per').notNull().default(1),
   budget: integer('budget').notNull().default(0),
   delivered: integer('delivered').notNull().default(0),
+  guarantee: integer('guarantee').notNull().default(0),
+  guaranteeDays: integer('guarantee_days').notNull().default(0),
+  refills: integer('refills').notNull().default(0),
+  refillDue: integer('refill_due').notNull().default(0),
   adminNote: text('admin_note').notNull().default(''),
   createdAt: integer('created_at').notNull().default(0),
   updatedAt: integer('updated_at').notNull().default(0),
@@ -85,6 +90,7 @@ export const deposits = table('deposits', {
   amount: integer('amount').notNull(),
   txid: text('txid').notNull(),
   status: text('status').notNull(), // pending | approved | rejected
+  note: text('note').notNull().default(''),
   reviewedBy: integer('reviewed_by'),
   createdAt: integer('created_at').notNull().default(0),
   updatedAt: integer('updated_at').notNull().default(0),

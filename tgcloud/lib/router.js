@@ -3,7 +3,7 @@
 import { makeIo } from './io.js';
 import { B, MENU_BUTTONS, mainMenu, kb, btn } from './ui.js';
 import { TEST_ID_MIN } from './config.js';
-import { upsertUser, setReferrer, setFlag } from './users.js';
+import { upsertUser, setReferrer, setSource, setFlag } from './users.js';
 import { getSession, clearSession } from './session.js';
 import { balances } from './ledger.js';
 import { formatUsdt } from './money.js';
@@ -31,9 +31,16 @@ async function context(ctx, from, chatId, extra) {
 }
 
 async function startCommand(c, args) {
-  if (c.isNew && args && args.startsWith('ref_')) {
-    const ref = Number(args.slice(4));
-    if (Number.isSafeInteger(ref) && ref > 0) await setReferrer(c.user, ref);
+  if (c.isNew && args) {
+    if (args.startsWith('ref_')) {
+      const ref = Number(args.slice(4));
+      if (Number.isSafeInteger(ref) && ref > 0) {
+        await setReferrer(c.user, ref);
+        await setSource(c.user, 'referral');
+      }
+    } else if (args.startsWith('src_')) {
+      await setSource(c.user, args.slice(4));
+    }
   }
   await common.home(c, { greet: true });
 }

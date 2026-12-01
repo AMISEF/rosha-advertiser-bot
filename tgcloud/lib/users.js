@@ -13,6 +13,7 @@ function shape(row) {
     isBanned: !!Number(row.is_banned),
     isAdmin: !!Number(row.is_admin) || ADMIN_IDS.includes(Number(row.tg_id)),
     blocked: !!Number(row.blocked),
+    source: row.source || null,
     createdAt: Number(row.created_at),
     lastSeenAt: Number(row.last_seen_at),
   };
@@ -83,6 +84,14 @@ export async function adminIds() {
 export async function setFlag(tgId, flag, value) {
   if (!['is_banned', 'is_admin', 'blocked'].includes(flag)) throw new Error('bad flag');
   await run(`UPDATE users SET ${flag} = :v WHERE tg_id = :id`, { v: value ? 1 : 0, id: tgId });
+}
+
+export async function setSource(user, source) {
+  const clean = String(source || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 60);
+  if (!clean || user.source) return false;
+  const res = await run('UPDATE users SET source = :s WHERE tg_id = :id AND source IS NULL', { s: clean, id: user.tgId });
+  if (res.rowsAffected === 1) user.source = clean;
+  return res.rowsAffected === 1;
 }
 
 /** Make sure a user row exists (e.g. an admin added before they started the bot). Updates name/username if given. */

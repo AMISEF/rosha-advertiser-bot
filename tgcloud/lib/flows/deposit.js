@@ -1,7 +1,7 @@
 // Deposits: the user sends USDT to the platform address and submits the TXID;
 // an admin checks it on the blockchain and approves, which credits the wallet.
 
-import { btn, kb, esc, LINE, faDate, STATUS } from '../ui.js';
+import { btn, kb, esc, LINE, faDate, STATUS, STYLE, EXPLORERS } from '../ui.js';
 import { faNum } from '../digits.js';
 import { parseUsdt, formatUsdt, MoneyError } from '../money.js';
 import { NETWORKS } from '../registry.js';
@@ -33,13 +33,24 @@ export async function depositMenu(c) {
       reply_markup: kb([[btn('💬 پشتیبانی', 'sup')], [btn('🔙 کیف پول', 'w:menu')]]),
     });
   }
+  const recent = await all('SELECT * FROM deposits WHERE user_id = :u ORDER BY id DESC LIMIT 3', { u: c.user.tgId });
+  const recentText = recent.length
+    ? '\n\n<b>شارژهای اخیر:</b>\n' +
+      recent
+        .map((r) =>
+          `#${faNum(r.id)} • ${formatUsdt(Number(r.amount))} • ${STATUS[r.status] || r.status}` +
+          (r.status === 'rejected' && r.note ? `\n      📝 ${esc(r.note)}` : ''),
+        )
+        .join('\n')
+    : '';
   await c.io.edit(
     `💵 <b>شارژ کیف پول با USDT</b>\n\n` +
       `شبکه انتقال را انتخاب کنید 👇\n\n` +
-      `<i>⚠️ فقط USDT و فقط روی همان شبکه‌ای که انتخاب می‌کنید بفرستید؛ ارسال اشتباه قابل بازگشت نیست.</i>`,
+      `<i>⚠️ فقط USDT و فقط روی همان شبکه‌ای که انتخاب می‌کنید بفرستید؛ ارسال اشتباه قابل بازگشت نیست.</i>` +
+      recentText,
     {
       reply_markup: kb([
-        ...nets.map((n) => [btn(`🔗 ${n.label}`, `d:n:${n.code}`)]),
+        ...nets.map((n) => [btn(`🔗 ${n.label}`, `d:n:${n.code}`, STYLE.PRIMARY)]),
         [btn('🗂 واریزهای من', 'd:list')],
         [btn('🔙 کیف پول', 'w:menu')],
       ]),
@@ -111,13 +122,18 @@ export async function onState(c, msg) {
         `⏳ بعد از تایید تراکنش توسط تیم ما، موجودی شما شارژ می‌شود و خبرتان می‌کنیم.`,
       { reply_markup: kb([[btn('🗂 واریزهای من', 'd:list'), btn('👛 کیف پول', 'w:menu')]]) },
     );
+    const explorer = EXPLORERS[data.net] ? `\n🔍 <a href="${EXPLORERS[data.net]}${esc(txid)}">بررسی در اکسپلورر</a>` : '';
     const text =
       `💵 <b>واریز جدید #${id}</b>\n\n` +
       `👤 ${esc(displayName(c.user))}  (<code>${c.user.tgId}</code>)\n` +
       `💰 ${formatUsdt(data.amount)}\n` +
       `🔗 ${NETWORKS[data.net].label}\n` +
-      `🧾 TXID:\n<code>${esc(txid)}</code>`;
-    const markup = kb([[btn('✅ تایید و شارژ', `a:da:${id}`), btn('⛔️ رد', `a:dr:${id}`)]]);
+      `🧾 TXID:\n<code>${esc(txid)}</code>` +
+      explorer;
+    const markup = kb([
+      [btn('✅ تایید و شارژ', `a:da:${id}`, STYLE.SUCCESS)],
+      [btn('✏️ تایید با مبلغ دیگر', `a:dam:${id}`), btn('⛔️ رد', `a:dr:${id}`, STYLE.DANGER)],
+    ]);
     for (const admin of await adminIds()) await c.io.notify(admin, text, { reply_markup: markup });
     return true;
   }
@@ -153,47 +169,51 @@ export async function getDeposit(id) {
 }
 
 /** Approve a pending deposit and credit the user. Returns 'ok' | 'not_pending' | 'missing'. */
-export async function approveDeposit(io, id, adminId) {
+export async function approveDeposit(io, id, adminId, actualAmount = null) {
   const dep = await getDeposit(id);
   if (!dep) return 'missing';
+  const amount = actualAmount !== null && actualAmount > 0 ? actualAmount : Number(dep.amount);
   const claimed = await run(
-    "UPDATE deposits SET status = 'approved', reviewed_by = :a, updated_at = unixepoch() WHERE id = :id AND status = 'pending'",
-    { id, a: adminId },
+    "UPDATE deposits SET status = 'approved', amount = :amt, reviewed_by = :a, updated_at = unixepoch() WHERE id = :id AND status = 'pending'",
+    { id, a: adminId, amt: amount },
   );
   if (claimed.rowsAffected !== 1) return 'not_pending';
   try {
     await post({
       key: `dep:${id}`,
       kind: 'deposit',
-      legs: transferLegs(acct.ext(dep.network), acct.main(Number(dep.user_id)), Number(dep.amount)),
+      legs: transferLegs(acct.ext(dep.network), acct.main(Number(dep.user_id)), amount),
       memo: `واریز #${id}`,
       actor: adminId,
     });
   } catch (e) {
     if (!(e instanceof DuplicateTx)) {
-      await run("UPDATE deposits SET status = 'pending' WHERE id = :id", { id });
+      await run("UPDATE deposits SET status = 'pending', amount = :orig WHERE id = :id", { id, orig: Number(dep.amount) });
       throw e;
     }
   }
   await io.notify(
     Number(dep.user_id),
-    `🎉 <b>کیف پول شما شارژ شد</b>\n\n💵 <b>${formatUsdt(Number(dep.amount))}</b> (واریز #${faNum(id)}) به موجودی‌تان اضافه شد.\n\n🚀 حالا می‌توانید سفارش ثبت کنید.`,
-    { reply_markup: kb([[btn('🚀 ثبت سفارش', 'o:new'), btn('👛 کیف پول', 'w:menu')]]) },
+    `🎉 <b>کیف پول شما شارژ شد</b>\n\n💵 <b>${formatUsdt(amount)}</b> (واریز #${faNum(id)}) به موجودی‌تان اضافه شد.\n\n🚀 حالا می‌توانید سفارش ثبت کنید.`,
+    { reply_markup: kb([[btn('🚀 ثبت سفارش', 'o:new', STYLE.SUCCESS), btn('👛 کیف پول', 'w:menu')]]) },
   );
   return 'ok';
 }
 
-export async function rejectDeposit(io, id, adminId) {
+export async function rejectDeposit(io, id, adminId, reason = '') {
   const dep = await getDeposit(id);
   if (!dep) return 'missing';
+  const cleanReason = String(reason || '').trim().slice(0, 300);
   const res = await run(
-    "UPDATE deposits SET status = 'rejected', reviewed_by = :a, updated_at = unixepoch() WHERE id = :id AND status = 'pending'",
-    { id, a: adminId },
+    "UPDATE deposits SET status = 'rejected', note = :note, reviewed_by = :a, updated_at = unixepoch() WHERE id = :id AND status = 'pending'",
+    { id, a: adminId, note: cleanReason },
   );
   if (res.rowsAffected !== 1) return 'not_pending';
   await io.notify(
     Number(dep.user_id),
-    `⛔️ <b>درخواست واریز #${faNum(id)} تایید نشد</b>\n\nتراکنش در شبکه پیدا نشد یا با اطلاعات ثبت‌شده مطابقت نداشت.\nاگر مطمئن هستید واریز کرده‌اید، با پشتیبانی تماس بگیرید. 💬`,
+    `⛔️ <b>درخواست واریز #${faNum(id)} تایید نشد</b>\n\n` +
+      (cleanReason ? `📝 دلیل: ${esc(cleanReason)}\n\n` : 'تراکنش در شبکه پیدا نشد یا با اطلاعات ثبت‌شده مطابقت نداشت.\n') +
+      `اگر مطمئن هستید واریز کرده‌اید، با پشتیبانی تماس بگیرید. 💬`,
     { reply_markup: kb([[btn('💬 پشتیبانی', 'sup')]]) },
   );
   return 'ok';
@@ -201,12 +221,15 @@ export async function rejectDeposit(io, id, adminId) {
 
 export async function depositCard(dep) {
   const u = await getUser(Number(dep.user_id));
+  const explorer = EXPLORERS[dep.network] ? `\n🔍 <a href="${EXPLORERS[dep.network]}${esc(dep.txid)}">بررسی در اکسپلورر</a>` : '';
   return (
     `💵 <b>واریز #${dep.id}</b>  •  ${STATUS[dep.status] || dep.status}\n\n` +
     `👤 ${esc(u ? displayName(u) : dep.user_id)}  (<code>${dep.user_id}</code>)\n` +
     `💰 ${formatUsdt(Number(dep.amount))}\n` +
     `🔗 ${NETWORKS[dep.network] ? NETWORKS[dep.network].label : dep.network}\n` +
-    `🧾 <code>${esc(dep.txid)}</code>\n` +
-    `🕒 ${faDate(Number(dep.created_at))}`
+    `🧾 <code>${esc(dep.txid)}</code>` +
+    explorer +
+    (dep.note ? `\n📝 دلیل: ${esc(dep.note)}` : '') +
+    `\n🕒 ${faDate(Number(dep.created_at))}`
   );
 }

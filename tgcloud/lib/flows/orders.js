@@ -1,6 +1,6 @@
 // User side of ordering: pick type -> target -> quantity -> note -> invoice -> pay.
 
-import { btn, kb, esc, LINE, pager, STATUS } from '../ui.js';
+import { btn, kb, esc, LINE, pager, STATUS, STYLE } from '../ui.js';
 import { LIMITS } from '../config.js';
 import { faNum, parseInteger } from '../digits.js';
 import { formatUsdt, orderTotal } from '../money.js';
@@ -11,7 +11,7 @@ import { get } from '../db.js';
 import { setSession, clearSession } from '../session.js';
 import { adminIds, displayName } from '../users.js';
 import { parseTarget, TARGET_HINTS } from '../targets.js';
-import { createOrder, getOrder, ordersOf, refundOrder, orderCard } from '../orders.js';
+import { createOrder, getOrder, ordersOf, refundOrder, pauseOrder, resumeOrder, refundableAmount, orderCard } from '../orders.js';
 import { listChannels } from './channels.js';
 import { CANCEL_ROW } from './wallet.js';
 
@@ -104,22 +104,25 @@ async function takeQty(c, qty) {
 
 async function invoice(c, data) {
   const ad = AD_TYPES[data.type];
-  const s = await typeSettings(data.type);
+  const s = await getSettings(['price.per_unit', 'guarantee.enabled', 'guarantee.days'], { adType: data.type });
   const unitPrice = Number(s['price.per_unit']);
   if (!unitPrice) {
     await clearSession(c.user.tgId);
     return c.io.send('🔜 فروش این نوع تبلیغ همین الان متوقف شد. لطفاً بعداً تلاش کنید.');
   }
+  const guarantee = data.type === 'member' && s['guarantee.enabled'] && Number(s['guarantee.days']) > 0 ? 1 : 0;
+  const guaranteeDays = guarantee ? Number(s['guarantee.days']) : 0;
   const total = orderTotal(unitPrice, data.qty, ad.per);
   const bal = await balances(c.user.tgId);
   const enough = bal.main >= total;
-  await setSession(c.user.tgId, 'ord.cf', { ...data, unitPrice, total });
+  await setSession(c.user.tgId, 'ord.cf', { ...data, unitPrice, total, guarantee, guaranteeDays });
   const text =
     `🧾 <b>پیش‌فاکتور سفارش</b>\n${LINE}\n\n` +
     `📦 نوع: ${ad.label}\n` +
     `🎯 مقصد: ${esc(data.target)}\n` +
     `🔢 تعداد: <b>${faNum(data.qty)}</b>\n` +
     `🏷 قیمت واحد: ${formatUsdt(unitPrice)} (${ad.unit})\n` +
+    (guarantee ? `🛡 ضمانت ریزش: ${faNum(guaranteeDays)} روز\n` : '') +
     (data.note ? `📝 توضیحات: ${esc(data.note)}\n` : '') +
     `\n💰 <b>مبلغ قابل پرداخت: ${formatUsdt(total)}</b>\n` +
     `👛 موجودی شما: ${formatUsdt(bal.main)}\n\n` +
@@ -127,8 +130,8 @@ async function invoice(c, data) {
       ? `✅ موجودی کافی است. با تایید، مبلغ رزرو و سفارش برای بررسی ارسال می‌شود.`
       : `⚠️ موجودی کافی نیست. <b>${formatUsdt(total - bal.main)}</b> کم دارید.`);
   const rows = enough
-    ? [[btn('✅ تایید و پرداخت', 'o:ok')], [btn('✏️ تغییر تعداد', 'o:eq'), btn('❌ انصراف', 'x')]]
-    : [[btn('💵 شارژ کیف پول', 'd:new')], [btn('✏️ تغییر تعداد', 'o:eq'), btn('❌ انصراف', 'x')]];
+    ? [[btn('✅ تایید و پرداخت', 'o:ok', STYLE.SUCCESS)], [btn('✏️ تغییر تعداد', 'o:eq'), btn('❌ انصراف', 'x', STYLE.DANGER)]]
+    : [[btn('💵 شارژ کیف پول', 'd:new', STYLE.PRIMARY)], [btn('✏️ تغییر تعداد', 'o:eq'), btn('❌ انصراف', 'x', STYLE.DANGER)]];
   return c.io.send(text, { reply_markup: kb(rows) });
 }
 
@@ -145,6 +148,8 @@ async function pay(c) {
       quantity: data.qty,
       unitPrice: data.unitPrice,
       note: data.note,
+      guarantee: data.guarantee || 0,
+      guaranteeDays: data.guaranteeDays || 0,
     });
   } catch (e) {
     if (e instanceof InsufficientFunds) {
@@ -193,28 +198,42 @@ async function view(c, id) {
   if (!o || Number(o.user_id) !== c.user.tgId || o.status === 'draft') return c.io.toast('سفارش پیدا نشد.', true);
   await c.io.toast();
   const rows = [];
-  if (o.status === 'pending') rows.push([btn('✖️ لغو سفارش', `o:x:${o.id}`)]);
-  if (['done', 'active', 'canceled', 'rejected'].includes(o.status)) rows.push([btn('🔁 سفارش مجدد با همین مشخصات', `o:re:${o.id}`)]);
+  if (o.status === 'active') rows.push([btn('⏸ توقف', `o:ps:${o.id}`), btn('✖️ لغو سفارش', `o:x:${o.id}`, STYLE.DANGER)]);
+  else if (o.status === 'paused') rows.push([btn('▶️ ادامه', `o:rs:${o.id}`, STYLE.SUCCESS), btn('✖️ لغو سفارش', `o:x:${o.id}`, STYLE.DANGER)]);
+  else if (o.status === 'pending') rows.push([btn('✖️ لغو سفارش', `o:x:${o.id}`, STYLE.DANGER)]);
+  if (['done', 'active', 'paused', 'canceled', 'rejected'].includes(o.status)) {
+    rows.push([btn('🔁 سفارش مجدد با همین مشخصات', `o:re:${o.id}`)]);
+  }
   rows.push([btn('🔄 بروزرسانی', `o:v:${o.id}`), btn('🔙 لیست سفارش‌ها', 'o:list:0')]);
   await c.io.edit(orderCard(o), { reply_markup: kb(rows) });
+}
+
+async function setPaused(c, id, pause) {
+  const o = await getOrder(id);
+  if (!o || Number(o.user_id) !== c.user.tgId) return c.io.toast('سفارش پیدا نشد.', true);
+  const ok = pause ? await pauseOrder(id) : await resumeOrder(id);
+  if (!ok) return c.io.toast('وضعیت این سفارش قابل تغییر نیست.', true);
+  await c.io.toast(pause ? '⏸ سفارش متوقف شد.' : '▶️ سفارش ادامه پیدا کرد.', true);
+  return view(c, id);
 }
 
 async function cancelAsk(c, id) {
   const o = await getOrder(id);
   if (!o || Number(o.user_id) !== c.user.tgId) return c.io.toast('سفارش پیدا نشد.', true);
-  if (o.status !== 'pending') return c.io.toast('فقط سفارش در انتظار تایید قابل لغو است.', true);
+  if (!['pending', 'active', 'paused'].includes(o.status)) return c.io.toast('این سفارش قابل لغو نیست.', true);
   await c.io.toast();
-  await c.io.edit(`❓ <b>لغو سفارش #${faNum(o.id)}</b>\n\nمبلغ ${formatUsdt(Number(o.budget))} به کیف پول شما برمی‌گردد.\nمطمئن هستید؟`, {
-    reply_markup: kb([[btn('✅ بله، لغو شود', `o:xy:${o.id}`), btn('🔙 خیر', `o:v:${o.id}`)]]),
+  const ref = refundableAmount(o);
+  await c.io.edit(`❓ <b>لغو سفارش #${faNum(o.id)}</b>\n\nمبلغ <b>${formatUsdt(ref)}</b> به کیف پول شما برمی‌گردد.\nمطمئن هستید؟`, {
+    reply_markup: kb([[btn('✅ بله، لغو شود', `o:xy:${o.id}`, STYLE.DANGER), btn('🔙 خیر', `o:v:${o.id}`)]]),
   });
 }
 
 async function cancelDo(c, id) {
   const o = await getOrder(id);
   if (!o || Number(o.user_id) !== c.user.tgId) return c.io.toast('سفارش پیدا نشد.', true);
-  const done = await refundOrder(id, { status: 'canceled', from: ['pending'], actor: c.user.tgId, reason: 'لغو توسط کاربر' });
+  const done = await refundOrder(id, { status: 'canceled', from: ['pending', 'active', 'paused'], actor: c.user.tgId, reason: 'لغو توسط کاربر' });
   if (!done) return c.io.toast('این سفارش دیگر قابل لغو نیست.', true);
-  await c.io.toast('↩️ لغو شد و وجه برگشت', true);
+  await c.io.toast(`↩️ لغو شد و ${formatUsdt(done.refunded)} برگشت`, true);
   return view(c, id);
 }
 
@@ -293,6 +312,10 @@ export async function onCallback(c, parts) {
       return myOrders(c, Math.max(0, Number(arg) || 0));
     case 'v':
       return view(c, Number(arg));
+    case 'ps':
+      return setPaused(c, Number(arg), true);
+    case 'rs':
+      return setPaused(c, Number(arg), false);
     case 'x':
       return cancelAsk(c, Number(arg));
     case 'xy':

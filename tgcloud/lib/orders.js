@@ -27,13 +27,13 @@ async function postOnce(args) {
 }
 
 /** Create a pending order and reserve its cost. Throws InsufficientFunds (order marked failed). */
-export async function createOrder({ userId, adType, target, quantity, unitPrice, note }) {
+export async function createOrder({ userId, adType, target, quantity, unitPrice, note, guarantee = 0, guaranteeDays = 0 }) {
   const per = AD_TYPES[adType].per;
   const budget = orderTotal(unitPrice, quantity, per);
   const res = await run(
-    `INSERT INTO campaigns (user_id, ad_type, status, target, note, quantity, unit_price, per, budget, created_at, updated_at)
-     VALUES (:u, :t, 'draft', :tg, :n, :q, :p, :per, :b, unixepoch(), unixepoch())`,
-    { u: userId, t: adType, tg: target, n: note || '', q: quantity, p: unitPrice, per, b: budget },
+    `INSERT INTO campaigns (user_id, ad_type, status, target, note, quantity, unit_price, per, budget, guarantee, guarantee_days, created_at, updated_at)
+     VALUES (:u, :t, 'draft', :tg, :n, :q, :p, :per, :b, :g, :gd, unixepoch(), unixepoch())`,
+    { u: userId, t: adType, tg: target, n: note || '', q: quantity, p: unitPrice, per, b: budget, g: guarantee ? 1 : 0, gd: Number(guaranteeDays) || 0 },
   );
   const id = Number(res.lastInsertRowid);
   try {
@@ -67,27 +67,59 @@ export async function approveOrder(id) {
   return moveStatus(id, ['pending'], 'active');
 }
 
-/** Return the reserved money. `status` is rejected (by admin) or canceled (by user/admin). */
+export async function pauseOrder(id) {
+  return moveStatus(id, ['active'], 'paused');
+}
+
+export async function resumeOrder(id) {
+  return moveStatus(id, ['paused'], 'active');
+}
+
+export function refundableAmount(order) {
+  const budget = Number(order.budget);
+  const delivered = Math.max(0, Number(order.delivered || 0));
+  if (delivered <= 0) return budget;
+  const spent = Math.min(budget, orderTotal(Number(order.unit_price), delivered, Number(order.per || 1)));
+  return Math.max(0, budget - spent);
+}
+
+/** Return the reserved money (minus any delivered units). `status` is rejected (by admin) or canceled (by user/admin). */
 export async function refundOrder(id, { status, from, actor, reason = '' }) {
   const order = await getOrder(id);
   if (!order) return null;
   if (!(await moveStatus(id, from, status))) return null;
   if (reason) await run('UPDATE campaigns SET admin_note = :r WHERE id = :id', { r: reason.slice(0, 300), id: Number(id) });
-  await postOnce({
-    key: `refund:${id}`,
-    kind: 'order_refund',
-    legs: transferLegs(acct.locked(Number(order.user_id)), acct.main(Number(order.user_id)), Number(order.budget)),
-    memo: `سفارش #${id}`,
-    actor,
-  });
-  return getOrder(id);
+  const userId = Number(order.user_id);
+  const budget = Number(order.budget);
+  const refundAmt = refundableAmount(order);
+  const spent = budget - refundAmt;
+  if (spent > 0) {
+    await postOnce({
+      key: `settle:${id}`,
+      kind: 'order_settle',
+      legs: transferLegs(acct.locked(userId), acct.REVENUE, spent),
+      memo: `سفارش #${id} (تحویل جزئی)`,
+      actor,
+    });
+  }
+  if (refundAmt > 0) {
+    await postOnce({
+      key: `refund:${id}`,
+      kind: 'order_refund',
+      legs: transferLegs(acct.locked(userId), acct.main(userId), refundAmt),
+      memo: `سفارش #${id}`,
+      actor,
+    });
+  }
+  const updated = await getOrder(id);
+  return { ...updated, refunded: refundAmt, spent };
 }
 
-/** Finish an active order: the platform earns it, the referrer gets a commission. */
+/** Finish an active or paused order: the platform earns the remaining locked budget, the referrer gets a commission. */
 export async function completeOrder(id, actor) {
   const order = await getOrder(id);
   if (!order) return null;
-  if (!(await moveStatus(id, ['active'], 'done', ', delivered = MAX(delivered, quantity)'))) return null;
+  if (!(await moveStatus(id, ['active', 'paused'], 'done', ', delivered = MAX(delivered, quantity)'))) return null;
   const userId = Number(order.user_id);
   const budget = Number(order.budget);
   await postOnce({
@@ -116,7 +148,7 @@ export async function completeOrder(id, actor) {
 
 export async function setDelivered(id, delivered) {
   const res = await run(
-    "UPDATE campaigns SET delivered = :d, updated_at = unixepoch() WHERE id = :id AND status IN ('active', 'pending')",
+    "UPDATE campaigns SET delivered = :d, updated_at = unixepoch() WHERE id = :id AND status IN ('active', 'paused', 'pending')",
     { d: delivered, id: Number(id) },
   );
   return res.rowsAffected === 1;
@@ -147,9 +179,16 @@ export function orderCard(o, { forAdmin = false, owner = null } = {}) {
     `💰 هزینه: <b>${formatUsdt(Number(o.budget))}</b>`,
     `🏷 قیمت واحد: ${formatUsdt(Number(o.unit_price))} (${ad.unit})`,
   ];
-  if (o.status === 'active' || o.status === 'done' || delivered > 0) {
+  if (o.status === 'active' || o.status === 'paused' || o.status === 'done' || delivered > 0) {
     lines.push(`📈 پیشرفت: ${progressBar(delivered, qty)}`);
     lines.push(`      ${faNum(delivered)} از ${faNum(qty)}`);
+  }
+  if (Number(o.guarantee) && Number(o.guarantee_days) > 0) {
+    lines.push(`🛡 ضمانت ریزش: ${faNum(o.guarantee_days)} روز`);
+  }
+  if (Number(o.refills) > 0) {
+    const doneRefill = Number(o.refills) - Number(o.refill_due || 0);
+    lines.push(`♻️ جبران ریزش: ${faNum(doneRefill)} از ${faNum(o.refills)}`);
   }
   lines.push(`📍 وضعیت: <b>${STATUS[o.status] || o.status}</b>`);
   if (o.note) lines.push(`📝 توضیحات: ${esc(o.note)}`);

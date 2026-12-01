@@ -260,10 +260,26 @@ test('deposit request and admin approval', async () => {
   await tap(C, 'd:n:tron');
   await say(C, '10');
   await say(C, 'c'.repeat(64));
-  out = await tap(OWNER, 'a:dr:3');
+  await tap(OWNER, 'a:dr:3');
+  out = await say(OWNER, 'تراکنش پیدا نشد');
   has(out, 'رد شد');
+  assert.ok(out.some((o) => o.chat_id === C.id && /تراکنش پیدا نشد/.test(o.text)), 'user got rejection reason');
   assert.equal(bal(acct.main(C.id)), 0);
   has(await tap(A, 'd:list'), '#۱');
+
+  // Approve deposit with a different actual amount.
+  await tap(C, 'd:n:tron');
+  await say(C, '10');
+  await say(C, 'd'.repeat(64));
+  await tap(OWNER, 'a:dam:4');
+  out = await say(OWNER, '5');
+  has(out, 'تایید شد');
+  assert.equal(bal(acct.main(C.id)), 5_000_000);
+  // Restore C's balance back to 0 so subsequent tests have unchanged starting balances.
+  await tap(OWNER, 'a:uj:' + C.id);
+  await say(OWNER, '-5');
+  await say(OWNER, 'test cleanup');
+  await tap(OWNER, 'a:ujok');
   invariants();
 });
 
@@ -304,7 +320,6 @@ test('order: create, pay, approve, progress, complete, referral commission', asy
   has(out, 'در حال اجرا');
   assert.ok(out.some((o) => o.chat_id === B.id && /تایید شد/.test(o.text)));
   has(await tap(OWNER, 'a:oa:1'), 'دیگر در انتظار نیست');
-  has(await tap(B, 'o:x:1'), 'فقط سفارش در انتظار');
 
   await tap(OWNER, 'a:op:1');
   out = await say(OWNER, '500');
@@ -313,6 +328,7 @@ test('order: create, pay, approve, progress, complete, referral commission', asy
 
   out = await tap(OWNER, 'a:od:1');
   has(out, 'تکمیل شده');
+  has(await tap(B, 'o:x:1'), 'قابل لغو نیست');
   assert.ok(out.some((o) => o.chat_id === A.id && /پورسانت/.test(o.text)), 'referrer notified');
   assert.equal(bal(acct.locked(B.id)), 0);
   assert.equal(bal(acct.main(A.id)), 51_000_000); // 50 + 10% of 10
@@ -556,6 +572,51 @@ test('robustness: odd updates, stale buttons, groups', async () => {
   out = await say(A, '💲 تعرفه‌ها');
   has(out, 'تعرفه');
   has(await say(A, '12345'), 'متوجه نشدم');
+  invariants();
+});
+
+test('phase 1: source tracking, pause/resume, partial cancel, sales report', async () => {
+  const D = { id: 900_000_000_005, first_name: 'Dara', username: 'dara_u' };
+  await say(D, '/start src_camp42');
+  assert.equal(q1('SELECT source FROM users WHERE tg_id = ?', D.id).source, 'camp42');
+
+  // Enable guarantee on member and create an order for A (1000 * 0.01 = 10 USDT).
+  await tap(OWNER, `a:ed:t:member:${R.indexOfKey('guarantee.enabled')}`);
+  await say(OWNER, 'روشن');
+  await tap(OWNER, `a:ed:t:member:${R.indexOfKey('guarantee.days')}`);
+  await say(OWNER, '7');
+
+  const beforeMain = bal(acct.main(A.id));
+  await tap(A, 'o:t:member');
+  await say(A, '@phase1test');
+  await say(A, '1000');
+  let out = await tap(A, 'o:skip');
+  has(out, 'ضمانت ریزش: ۷ روز');
+  out = await tap(A, 'o:ok');
+  const orderId = Number(q1('SELECT MAX(id) AS id FROM campaigns WHERE user_id = ?', A.id).id);
+  await tap(OWNER, `a:oa:${orderId}`);
+
+  // Pause and resume by user.
+  out = await tap(A, `o:ps:${orderId}`);
+  has(out, 'متوقف شد');
+  assert.equal(q1('SELECT status FROM campaigns WHERE id = ?', orderId).status, 'paused');
+  out = await tap(A, `o:rs:${orderId}`);
+  has(out, 'ادامه پیدا کرد');
+  assert.equal(q1('SELECT status FROM campaigns WHERE id = ?', orderId).status, 'active');
+
+  // Partial delivery (400 of 1000 = 4 USDT), then user cancels -> 6 USDT refunded.
+  await tap(OWNER, `a:op:${orderId}`);
+  await say(OWNER, '400');
+  out = await tap(A, `o:x:${orderId}`);
+  has(out, '6.00 USDT');
+  out = await tap(A, `o:xy:${orderId}`);
+  has(out, '6.00 USDT');
+  assert.equal(q1('SELECT status FROM campaigns WHERE id = ?', orderId).status, 'canceled');
+  assert.equal(bal(acct.main(A.id)), beforeMain - 4_000_000);
+
+  // Admin sales report.
+  out = await tap(OWNER, 'a:sr');
+  has(out, 'گزارش فروش');
   invariants();
 });
 

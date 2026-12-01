@@ -19,22 +19,29 @@ export const B = {
 
 export const MENU_BUTTONS = new Set(Object.values(B).filter((v) => v !== B.PICK_USER && v !== B.CANCEL));
 
+export const STYLE = { PRIMARY: 'primary', SUCCESS: 'success', DANGER: 'danger' };
+
+export const EXPLORERS = {
+  tron: 'https://tronscan.org/#/transaction/',
+  bep20: 'https://bscscan.com/tx/',
+};
+
 // Telegram callback_data is limited to 64 bytes: keep these short.
-export const btn = (text, data) => ({ text, callback_data: data });
-export const urlBtn = (text, url) => ({ text, url });
+export const btn = (text, data, style = null) => (style ? { text, callback_data: data, style } : { text, callback_data: data });
+export const urlBtn = (text, url, style = null) => (style ? { text, url, style } : { text, url });
 export const kb = (rows) => ({ inline_keyboard: rows.filter((r) => r && r.length) });
 
 export function mainMenu(isAdmin) {
   const rows = [
-    [B.NEW_ORDER],
+    [{ text: B.NEW_ORDER, style: STYLE.SUCCESS }],
     [B.WALLET, B.MY_ORDERS],
     [B.REPORTS, B.PRICES],
     [B.REFERRAL, B.CHANNELS],
     [B.HELP, B.SUPPORT],
   ];
-  if (isAdmin) rows.push([B.ADMIN]);
+  if (isAdmin) rows.push([{ text: B.ADMIN, style: STYLE.PRIMARY }]);
   return {
-    keyboard: rows.map((r) => r.map((text) => ({ text }))),
+    keyboard: rows.map((r) => r.map((cell) => (typeof cell === 'string' ? { text: cell } : cell))),
     resize_keyboard: true,
     is_persistent: true,
     input_field_placeholder: 'از منوی زیر انتخاب کنید 👇',
@@ -94,6 +101,7 @@ export const STATUS = {
   draft: '📝 پیش‌نویس',
   pending: '⏳ در انتظار تایید',
   active: '🟢 در حال اجرا',
+  paused: '⏸ متوقف شده',
   done: '✅ تکمیل شده',
   rejected: '⛔️ رد شده',
   canceled: '✖️ لغو شده',

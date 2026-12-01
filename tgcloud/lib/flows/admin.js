@@ -1,6 +1,6 @@
 // Admin panel: settings (3 layers), orders, deposits, users, admins, broadcast, stats.
 
-import { btn, kb, esc, LINE, faDate, pager, STATUS, mainMenu } from '../ui.js';
+import { btn, kb, esc, LINE, faDate, pager, STATUS, STYLE, mainMenu } from '../ui.js';
 import { LIMITS, OWNER_ID } from '../config.js';
 import { faNum, parseInteger } from '../digits.js';
 import { parseUsdt, formatUsdt, MoneyError } from '../money.js';
@@ -14,7 +14,7 @@ import {
 } from '../users.js';
 import { newKey } from '../ids.js';
 import {
-  getOrder, approveOrder, refundOrder, completeOrder, setDelivered, ordersByStatus, orderCard,
+  getOrder, approveOrder, pauseOrder, resumeOrder, refundOrder, completeOrder, setDelivered, ordersByStatus, orderCard,
 } from '../orders.js';
 import { approveDeposit, rejectDeposit, getDeposit, depositCard } from './deposit.js';
 import { CANCEL_ROW } from './wallet.js';
@@ -42,12 +42,12 @@ export async function adminHome(c, { edit = false } = {}) {
     `💵 واریزهای در انتظار: <b>${faNum(n.pd)}</b>\n\n` +
     `یک بخش را انتخاب کنید 👇`;
   const markup = kb([
-    [btn(`🧾 سفارش‌های در انتظار (${faNum(n.po)})`, 'a:po:0'), btn('🟢 سفارش‌های فعال', 'a:ao:0')],
-    [btn(`💵 واریزهای در انتظار (${faNum(n.pd)})`, 'a:pd:0')],
+    [btn(`🧾 سفارش‌های در انتظار (${faNum(n.po)})`, 'a:po:0', n.po ? STYLE.PRIMARY : null), btn('🟢 سفارش‌های فعال', 'a:ao:0')],
+    [btn(`💵 واریزهای در انتظار (${faNum(n.pd)})`, 'a:pd:0', n.pd ? STYLE.PRIMARY : null)],
     [btn('⚙️ تنظیمات کل', `a:sc:${R.GLOBAL}:-`), btn('📦 تنظیمات نوع تبلیغ', 'a:at')],
     [btn('🎯 تنظیمات یک کمپین', 'a:cmp')],
     [btn('👤 مدیریت کاربر', 'a:u'), btn('👮 مدیران', 'a:adm')],
-    [btn('📣 پیام همگانی', 'a:bc'), btn('📊 آمار', 'a:st')],
+    [btn('📣 پیام همگانی', 'a:bc'), btn('📊 گزارش فروش', 'a:sr'), btn('📈 آمار', 'a:st')],
   ]);
   if (edit) await c.io.edit(text, { reply_markup: markup });
   else await c.io.send(text, { reply_markup: markup });
@@ -118,13 +118,17 @@ async function orderAdminView(c, id, { prefix = '', send = false } = {}) {
   if (!o) return c.io.toast('سفارش پیدا نشد.', true);
   const owner = await getUser(Number(o.user_id));
   const rows = [];
-  if (o.status === 'pending') rows.push([btn('✅ تایید و شروع', `a:oa:${id}`), btn('⛔️ رد و بازگشت وجه', `a:or:${id}`)]);
+  if (o.status === 'pending') rows.push([btn('✅ تایید و شروع', `a:oa:${id}`, STYLE.SUCCESS), btn('⛔️ رد و بازگشت وجه', `a:or:${id}`, STYLE.DANGER)]);
   if (o.status === 'active') {
-    rows.push([btn('📈 ثبت پیشرفت', `a:op:${id}`), btn('✅ تکمیل سفارش', `a:od:${id}`)]);
-    rows.push([btn('⛔️ لغو و بازگشت وجه', `a:oc:${id}`)]);
+    rows.push([btn('📈 ثبت پیشرفت', `a:op:${id}`), btn('✅ تکمیل سفارش', `a:od:${id}`, STYLE.SUCCESS)]);
+    rows.push([btn('⏸ توقف', `a:ops:${id}`), btn('⛔️ لغو و بازگشت وجه', `a:oc:${id}`, STYLE.DANGER)]);
+  }
+  if (o.status === 'paused') {
+    rows.push([btn('▶️ ادامه', `a:ors:${id}`, STYLE.SUCCESS), btn('✅ تکمیل سفارش', `a:od:${id}`)]);
+    rows.push([btn('⛔️ لغو و بازگشت وجه', `a:oc:${id}`, STYLE.DANGER)]);
   }
   rows.push([btn('🎯 تنظیمات این کمپین', `a:sc:${R.CAMPAIGN}:${id}`), btn('👤 سفارش‌دهنده', `a:uv:${o.user_id}`)]);
-  rows.push([btn('🔄 بروزرسانی', `a:o:${id}`), btn('🔙 لیست', o.status === 'active' ? 'a:ao:0' : 'a:po:0')]);
+  rows.push([btn('🔄 بروزرسانی', `a:o:${id}`), btn('🔙 لیست', ['active', 'paused'].includes(o.status) ? 'a:ao:0' : 'a:po:0')]);
   const text = prefix + orderCard(o, { forAdmin: true, owner: owner ? displayName(owner) : String(o.user_id) });
   if (send) await c.io.send(text, { reply_markup: kb(rows) });
   else await c.io.edit(text, { reply_markup: kb(rows) });
@@ -205,24 +209,40 @@ async function depositList(c, page) {
   });
 }
 
-async function depositView(c, id, prefix = '') {
+async function depositView(c, id, prefix = '', { send = false } = {}) {
   const d = await getDeposit(id);
-  if (!d) return c.io.toast('واریز پیدا نشد.', true);
-  const rows = d.status === 'pending' ? [[btn('✅ تایید و شارژ', `a:da:${id}`), btn('⛔️ رد', `a:dr:${id}`)]] : [];
+  if (!d) return send ? c.io.send('واریز پیدا نشد.') : c.io.toast('واریز پیدا نشد.', true);
+  const rows = d.status === 'pending'
+    ? [
+        [btn('✅ تایید و شارژ', `a:da:${id}`, STYLE.SUCCESS)],
+        [btn('✏️ تایید با مبلغ دیگر', `a:dam:${id}`), btn('⛔️ رد', `a:dr:${id}`, STYLE.DANGER)],
+      ]
+    : [];
   rows.push([btn('👤 کاربر', `a:uv:${d.user_id}`), btn('🔙 لیست', 'a:pd:0')]);
-  await c.io.edit(prefix + (await depositCard(d)), { reply_markup: kb(rows) });
+  const text = prefix + (await depositCard(d));
+  if (send) await c.io.send(text, { reply_markup: kb(rows) });
+  else await c.io.edit(text, { reply_markup: kb(rows) });
 }
 
-async function depositDecide(c, id, approve) {
-  const result = approve ? await approveDeposit(c.io, id, c.user.tgId) : await rejectDeposit(c.io, id, c.user.tgId);
-  if (result === 'missing') return c.io.toast('واریز پیدا نشد.', true);
+async function depositDecide(c, id, approve, { actualAmount = null, reason = '', send = false } = {}) {
+  const result = approve
+    ? await approveDeposit(c.io, id, c.user.tgId, actualAmount)
+    : await rejectDeposit(c.io, id, c.user.tgId, reason);
+  if (result === 'missing') return send ? c.io.send('واریز پیدا نشد.') : c.io.toast('واریز پیدا نشد.', true);
   if (result === 'not_pending') {
-    await c.io.toast('این واریز قبلاً بررسی شده.', true);
-    return depositView(c, id);
+    if (!send) await c.io.toast('این واریز قبلاً بررسی شده.', true);
+    return depositView(c, id, '', { send });
   }
-  await audit(c.user.tgId, approve ? 'deposit_approve' : 'deposit_reject', `deposit:${id}`, 'pending', approve ? 'approved' : 'rejected');
-  await c.io.toast(approve ? '✅ شارژ شد' : '⛔️ رد شد');
-  return depositView(c, id, approve ? '✅ تایید شد و کیف پول کاربر شارژ شد.\n\n' : '⛔️ رد شد و به کاربر اطلاع داده شد.\n\n');
+  await audit(
+    c.user.tgId,
+    approve ? 'deposit_approve' : 'deposit_reject',
+    `deposit:${id}`,
+    'pending',
+    approve ? (actualAmount ? { status: 'approved', amount: actualAmount } : 'approved') : 'rejected',
+    reason,
+  );
+  if (!send) await c.io.toast(approve ? '✅ شارژ شد' : '⛔️ رد شد');
+  return depositView(c, id, approve ? '✅ تایید شد و کیف پول کاربر شارژ شد.\n\n' : '⛔️ رد شد و به کاربر اطلاع داده شد.\n\n', { send });
 }
 
 // ------------------------------------------------------------ users
@@ -344,7 +364,7 @@ async function stats(c) {
       `   • کل: ${faNum(users.n)}\n   • جدید ۲۴ ساعت: ${faNum(today.n)}\n   • فعال ۲۴ ساعت: ${faNum(active.n)}\n` +
       `   • مسدود: ${faNum(banned.n)}   • بلاک کرده: ${faNum(blocked.n)}\n\n` +
       `<b>🧾 سفارش‌ها</b>\n` +
-      `   • ⏳ در انتظار: ${faNum(o.pending || 0)}   • 🟢 فعال: ${faNum(o.active || 0)}\n` +
+      `   • ⏳ در انتظار: ${faNum(o.pending || 0)}   • 🟢 فعال: ${faNum(o.active || 0)}   • ⏸ متوقف: ${faNum(o.paused || 0)}\n` +
       `   • ✅ تکمیل: ${faNum(o.done || 0)}   • ⛔️ رد/لغو: ${faNum((o.rejected || 0) + (o.canceled || 0))}\n\n` +
       `<b>💰 مالی</b>\n` +
       `   • موجودی کاربران: ${formatUsdt(Number(sums.main))}\n` +
@@ -352,6 +372,27 @@ async function stats(c) {
       `   • درآمد پلتفرم: <b>${formatUsdt(s[acct.REVENUE] || 0)}</b>\n` +
       `   • واریزهای تاییدشده: ${faNum(deps.n)} مورد، ${formatUsdt(Number(deps.s))}`,
     { reply_markup: kb([[btn('🔄 بروزرسانی', 'a:st'), btn('🔙 پنل', 'a:home')]]) },
+  );
+}
+
+async function salesReport(c) {
+  const [delivDay, delivMonth, depMonth, revRow, advRow, byStatus] = await Promise.all([
+    get("SELECT COALESCE(SUM(delivered), 0) AS d FROM campaigns WHERE status IN ('active', 'paused', 'done') AND updated_at >= unixepoch() - 86400"),
+    get("SELECT COALESCE(SUM(delivered), 0) AS d FROM campaigns WHERE status IN ('active', 'paused', 'done') AND updated_at >= unixepoch() - 2592000"),
+    get("SELECT COALESCE(SUM(amount), 0) AS s FROM deposits WHERE status = 'approved' AND created_at >= unixepoch() - 2592000"),
+    get('SELECT COALESCE(SUM(amount), 0) AS b FROM ledger WHERE account = :rev', { rev: acct.REVENUE }),
+    get("SELECT COUNT(DISTINCT user_id) AS n FROM campaigns WHERE status IN ('active', 'paused', 'done')"),
+    all("SELECT status, COUNT(*) AS n FROM campaigns WHERE status <> 'draft' GROUP BY status"),
+  ]);
+  const statusSummary = byStatus.map((r) => `${STATUS[r.status] || r.status}: ${faNum(r.n)}`).join(' | ') || '—';
+  await c.io.edit(
+    `📊 <b>گزارش فروش</b>\n\n` +
+      `📈 تحویل‌شده ۲۴ ساعت: <b>${faNum(delivDay.d)}</b> | ۳۰ روز: <b>${faNum(delivMonth.d)}</b>\n` +
+      `💵 شارژ تاییدشده ۳۰ روز: <b>${formatUsdt(Number(depMonth.s))}</b>\n` +
+      `💰 موجودی حساب درآمد (فروش + کارمزد): <b>${formatUsdt(Number(revRow.b))}</b>\n\n` +
+      `👥 تبلیغ‌دهنده با سفارش تاییدشده: <b>${faNum(advRow.n)}</b>\n` +
+      `📋 سفارش‌ها: ${statusSummary}`,
+    { reply_markup: kb([[btn('🔄 بروزرسانی', 'a:sr'), btn('🔙 پنل', 'a:home')]]) },
   );
 }
 
@@ -419,6 +460,23 @@ export async function onState(c, msg) {
     const reason = String(msg.text || '').trim().slice(0, LIMITS.reasonMaxLength);
     if (!reason) return c.io.send('دلیل را به صورت متن بنویسید.');
     return doReject(c, data.id, data.from, reason);
+  }
+  if (state === 'a.dep.amt') {
+    let amount;
+    try {
+      amount = parseUsdt(msg.text, { allowZero: false });
+    } catch (e) {
+      if (e instanceof MoneyError) return c.io.send(`⚠️ ${e.message}. مبلغ را دوباره بفرستید:`);
+      throw e;
+    }
+    await clearSession(c.user.tgId);
+    return depositDecide(c, data.id, true, { actualAmount: amount, send: true });
+  }
+  if (state === 'a.dep.rs') {
+    const reason = String(msg.text || '').trim().slice(0, LIMITS.reasonMaxLength);
+    if (!reason) return c.io.send('دلیل را به صورت متن بنویسید.');
+    await clearSession(c.user.tgId);
+    return depositDecide(c, data.id, false, { reason, send: true });
   }
   if (state === 'a.prog') {
     let n;
@@ -565,7 +623,19 @@ export async function onCallback(c, parts) {
     case 'or':
       return askReject(c, id, ['pending']);
     case 'oc':
-      return askReject(c, id, ['active']);
+      return askReject(c, id, ['active', 'paused']);
+    case 'ops': {
+      if (!(await pauseOrder(id))) return c.io.toast('فقط سفارش فعال قابل توقف است.', true);
+      await audit(c.user.tgId, 'order_pause', `order:${id}`, 'active', 'paused');
+      await c.io.toast('⏸ متوقف شد');
+      return orderAdminView(c, id);
+    }
+    case 'ors': {
+      if (!(await resumeOrder(id))) return c.io.toast('فقط سفارش متوقف قابل ادامه است.', true);
+      await audit(c.user.tgId, 'order_resume', `order:${id}`, 'paused', 'active');
+      await c.io.toast('▶️ ادامه پیدا کرد');
+      return orderAdminView(c, id);
+    }
     case 'rjs':
       if (c.session.state !== 'a.rej' || c.session.data.id !== id) return c.io.toast('⌛️ منقضی شده.', true);
       await c.io.toast();
@@ -589,8 +659,28 @@ export async function onCallback(c, parts) {
       return depositView(c, id);
     case 'da':
       return depositDecide(c, id, true);
-    case 'dr':
-      return depositDecide(c, id, false);
+    case 'dam': {
+      const d = await getDeposit(id);
+      if (!d) return c.io.toast('واریز پیدا نشد.', true);
+      if (d.status !== 'pending') return c.io.toast('این واریز قبلاً بررسی شده.', true);
+      await c.io.toast();
+      await setSession(c.user.tgId, 'a.dep.amt', { id });
+      return c.io.send(`✏️ مبلغی که واقعاً رسیده را برای واریز #${faNum(id)} به USDT بفرستید:`, { reply_markup: kb([CANCEL_ROW]) });
+    }
+    case 'dr': {
+      const d = await getDeposit(id);
+      if (!d) return c.io.toast('واریز پیدا نشد.', true);
+      if (d.status !== 'pending') return c.io.toast('این واریز قبلاً بررسی شده.', true);
+      await c.io.toast();
+      await setSession(c.user.tgId, 'a.dep.rs', { id });
+      return c.io.send(`⛔️ <b>رد واریز #${faNum(id)}</b>\n\nدلیل رد را بنویسید (برای کاربر ارسال می‌شود) یا بدون دلیل ادامه دهید:`, {
+        reply_markup: kb([[btn('⏭ بدون دلیل', `a:drs:${id}`)], CANCEL_ROW]),
+      });
+    }
+    case 'drs':
+      if (c.session.state !== 'a.dep.rs' || c.session.data.id !== id) return c.io.toast('⌛️ منقضی شده.', true);
+      await clearSession(c.user.tgId);
+      return depositDecide(c, id, false, { reason: '' });
 
     case 'u':
       await c.io.toast();
@@ -676,6 +766,9 @@ export async function onCallback(c, parts) {
       await setSession(c.user.tgId, 'a.bc.run', data);
       return broadcastRun(c, data);
     }
+    case 'sr':
+      await c.io.toast();
+      return salesReport(c);
     case 'st':
       await c.io.toast();
       return stats(c);
