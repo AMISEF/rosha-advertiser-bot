@@ -108,7 +108,8 @@ export async function setSetting({ scope, sid, key, raw, actor }) {
      ON CONFLICT(scope, scope_id, key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
     { s: scope, i: scopeId, k: key, v: JSON.stringify(value), a: actor },
   );
-  await audit(actor, 'setting_set', `${scope}:${scopeId}:${key}`, old ? parseJson(old.value, null) : null, value);
+  const shown = (v) => (d.type === 'secret' && v ? R.formatValue(d, v) : v);
+  await audit(actor, 'setting_set', `${scope}:${scopeId}:${key}`, old ? shown(parseJson(old.value, null)) : null, shown(value));
   return value;
 }
 
@@ -119,5 +120,7 @@ export async function clearSetting({ scope, sid, key, actor }) {
     s: scope, i: scopeId, k: key,
   });
   await run('DELETE FROM settings WHERE scope = :s AND scope_id = :i AND key = :k', { s: scope, i: scopeId, k: key });
-  await audit(actor, 'setting_clear', `${scope}:${scopeId}:${key}`, old ? parseJson(old.value, null) : null, null);
+  const d = R.getDef(key);
+  const shown = (v) => (d.type === 'secret' && v ? R.formatValue(d, v) : v);
+  await audit(actor, 'setting_clear', `${scope}:${scopeId}:${key}`, old ? shown(parseJson(old.value, null)) : null, null);
 }

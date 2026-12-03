@@ -6,6 +6,7 @@
 //   tg_ads            : link -> text (<= 160) -> audience -> budget -> invoice
 
 import { btn, kb, esc, LINE, pager, STATUS, STYLE } from '../ui.js';
+import { syncOrder } from '../bridge.js';
 import { LIMITS } from '../config.js';
 import { faNum, parseInteger } from '../digits.js';
 import { formatUsdt, orderTotal, parseUsdt, MoneyError } from '../money.js';
@@ -460,6 +461,7 @@ async function setPaused(c, id, pause) {
   if (!canPause(o)) return c.io.toast('این سفارش قابل توقف یا ادامه نیست.', true);
   const ok = pause ? await pauseOrder(id) : await resumeOrder(id);
   if (!ok) return c.io.toast('وضعیت این سفارش قابل تغییر نیست.', true);
+  if (!c.io.test) await syncOrder(id);
   await c.io.toast(pause ? '⏸ سفارش متوقف شد.' : '▶️ سفارش ادامه پیدا کرد.', true);
   return view(c, id);
 }
@@ -480,6 +482,7 @@ async function cancelDo(c, id) {
   if (!canCancel(o)) return c.io.toast('این سفارش دیگر قابل لغو نیست.', true);
   const done = await refundOrder(id, { status: 'canceled', from: ['pending', 'active', 'paused'], actor: c.user.tgId, reason: 'لغو توسط کاربر' });
   if (!done) return c.io.toast('این سفارش دیگر قابل لغو نیست.', true);
+  if (!c.io.test) await syncOrder(id);
   await c.io.toast(`↩️ لغو شد و ${formatUsdt(done.refunded)} برگشت`, true);
   return view(c, id);
 }

@@ -145,3 +145,9 @@ export const auditLog = table('audit_log', {
 }, (t) => ({
   createdIdx: index('idx_audit_created').on(t.createdAt),
 }));
+
+// Events received from the publisher bot (lib/bridge.js), kept so each is applied once.
+export const bridgeEvents = table('bridge_events', {
+  eventId: text('event_id').primaryKey(),
+  createdAt: integer('created_at').notNull().default(0),
+});

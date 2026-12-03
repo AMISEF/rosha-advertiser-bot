@@ -1,6 +1,7 @@
 // Admin panel: settings (3 layers), orders, deposits, users, admins, broadcast, stats.
 
 import { btn, kb, esc, LINE, faDate, pager, STATUS, STYLE, mainMenu } from '../ui.js';
+import { syncOrder } from '../bridge.js';
 import { LIMITS, OWNER_ID } from '../config.js';
 import { faNum, parseInteger } from '../digits.js';
 import { parseUsdt, formatUsdt, MoneyError } from '../money.js';
@@ -146,6 +147,7 @@ async function orderApprove(c, id) {
   if (!(await approveOrder(id))) return c.io.toast('این سفارش دیگر در انتظار نیست.', true);
   const o = await getOrder(id);
   await audit(c.user.tgId, 'order_approve', `order:${id}`, 'pending', 'active');
+  if (!c.io.test) await syncOrder(id);
   await c.io.toast('✅ تایید شد');
   await c.io.notify(
     Number(o.user_id),
@@ -159,6 +161,7 @@ async function orderComplete(c, id, { partial = false, res = null, send = false 
   res = res || (partial ? await closeOrder(id, c.user.tgId) : await completeOrder(id, c.user.tgId));
   if (!res) return send ? c.io.send('⚠️ فقط سفارش در حال اجرا قابل تکمیل است.') : c.io.toast('فقط سفارش در حال اجرا قابل تکمیل است.', true);
   await audit(c.user.tgId, partial ? 'order_close' : 'order_complete', `order:${id}`, 'active', 'done');
+  if (!c.io.test) await syncOrder(id);
   await c.io.toast('✅ تکمیل شد');
   await c.io.notify(
     Number(res.order.user_id),
@@ -190,6 +193,7 @@ async function doReject(c, id, from, reason) {
   const o = await refundOrder(id, { status, from, actor: c.user.tgId, reason });
   if (!o) return c.io.send('⚠️ وضعیت سفارش تغییر کرده؛ کاری انجام نشد.');
   await audit(c.user.tgId, 'order_refund', `order:${id}`, from, status, reason);
+  if (!c.io.test) await syncOrder(id);
   await c.io.notify(
     Number(o.user_id),
     `⛔️ <b>سفارش #${faNum(id)} ${status === 'rejected' ? 'رد شد' : 'لغو شد'}</b>\n\n` +
@@ -661,12 +665,14 @@ export async function onCallback(c, parts) {
     case 'ops': {
       if (!(await pauseOrder(id))) return c.io.toast('فقط سفارش فعال قابل توقف است.', true);
       await audit(c.user.tgId, 'order_pause', `order:${id}`, 'active', 'paused');
+      if (!c.io.test) await syncOrder(id);
       await c.io.toast('⏸ متوقف شد');
       return orderAdminView(c, id);
     }
     case 'ors': {
       if (!(await resumeOrder(id))) return c.io.toast('فقط سفارش متوقف قابل ادامه است.', true);
       await audit(c.user.tgId, 'order_resume', `order:${id}`, 'paused', 'active');
+      if (!c.io.test) await syncOrder(id);
       await c.io.toast('▶️ ادامه پیدا کرد');
       return orderAdminView(c, id);
     }

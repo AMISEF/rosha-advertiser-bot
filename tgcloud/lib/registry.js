@@ -55,6 +55,8 @@ export const REGISTRY = [
   def('deposit.min.bep20', 'حداقل شارژ BEP20', 'کمترین مبلغ واریز روی BEP20', 'usdt', 0, GLOBAL_ONLY, { required: true }),
   def('referral.percent', 'درصد معرف', 'درصدی از هزینه سفارش تکمیل‌شده زیرمجموعه که به معرف می‌رسد (از سهم پلتفرم)', 'percent', '0', GLOBAL_ONLY),
   def('support.username', 'یوزرنیم پشتیبانی', 'یوزرنیم تلگرام پشتیبانی، بدون @', 'username', '', GLOBAL_ONLY, { required: true }),
+  def('bridge.peer_bot', 'ربات نمایش‌دهنده', 'یوزرنیم ربات نمایش‌دهنده (شبکه) که کمپین‌ها برایش فرستاده می‌شود و رویدادهای جوین را می‌فرستد. خالی یعنی خاموش', 'username', 'AdsRoshabot', GLOBAL_ONLY),
+  def('bridge.secret', 'کلید مشترک دو ربات', 'اختیاری: همان bridge.secret ربات نمایش‌دهنده (حداقل ۳۲ کاراکتر). اگر تنظیم شود پیام‌های بین دو ربات امضا و بررسی می‌شوند', 'secret', '', GLOBAL_ONLY),
   def('transfer.enabled', 'انتقال وجه بین کاربران', 'امکان انتقال موجودی به کاربر دیگر', 'bool', true, GLOBAL_ONLY),
   def('ads.categories', 'دسته‌بندی‌ها', 'دسته‌هایی که رسانه‌ها و کمپین‌ها انتخاب می‌کنند', 'str_list', ['خبری', 'پروکسی', 'قیمت دلار و طلا', 'ورزشی', 'فیلم و سریال', 'موسیقی', 'توییت', 'ادبی', 'تکنولوژی', 'عاشقانه', 'فان', 'سرگرمی', 'عمومی'], GLOBAL_ONLY),
   def('ads.banned_categories', 'دسته‌های ممنوع', 'تبلیغ در این موضوع‌ها پذیرفته نمی‌شود', 'str_list', [], GLOBAL_ONLY),
@@ -186,6 +188,11 @@ export function parseValue(d, raw) {
       }
       return out;
     }
+    case 'secret': {
+      if (EMPTY.has(low)) return '';
+      if (!/^[!-~]{32,256}$/.test(text)) throw new SettingError('کلید باید حداقل ۳۲ کاراکتر انگلیسی بدون فاصله باشد');
+      return text;
+    }
     case 'hhmm': {
       const m = /^(\d{1,2}):(\d{2})$/.exec(text);
       if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new SettingError('ساعت را به شکل 14:00 بنویسید');
@@ -221,6 +228,8 @@ export function formatValue(d, value) {
     }
     case 'username':
       return value ? `@${value}` : 'تنظیم نشده';
+    case 'secret':
+      return value ? `•••• ${String(value).slice(-4)}` : 'تنظیم نشده';
     case 'address_tron':
     case 'address_bep20':
       return value ? `${value.slice(0, 6)}…${value.slice(-4)}` : 'تنظیم نشده';
@@ -245,6 +254,7 @@ const HINTS = {
   address_bep20: 'آدرس BEP20 که با 0x شروع می‌شود (۴۲ کاراکتر).',
   grade_usdt_map: 'برای هر گرید گرید=مبلغ به تتر. مثال: A=1.5, B=1, C=0.6',
   hhmm: 'ساعت به وقت تهران. مثال: 14:00',
+  secret: 'حداقل ۳۲ کاراکتر انگلیسی بدون فاصله، همان مقدار در هر دو ربات (برای خالی: خالی)',
 };
 
 export const formatHint = (d) =>

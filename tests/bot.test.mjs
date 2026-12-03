@@ -795,3 +795,43 @@ test('test-data purge removes only test users', async () => {
 });
 
 export { fixtures };
+
+// ---------------------------------------------------------------- bridge to the publisher bot
+
+import { encode, decode, campaignPayload } from '../tgcloud/lib/bridge.js';
+import { createOrder, approveOrder, getOrder } from '../tgcloud/lib/orders.js';
+
+test('bridge: sign/verify, peer check, join events charge once and complete the order', async () => {
+  const secret = 'x'.repeat(40);
+  const text = await encode('/bridge/events', { events: [] }, secret, 1000);
+  assert.deepEqual(await decode(text, secret, 1001), { path: '/bridge/events', body: { events: [] } });
+  assert.equal(await decode(text, 'y'.repeat(40), 1001), null, 'wrong secret');
+  assert.equal(await decode(text, secret, 5000), null, 'too old');
+  assert.ok(await decode(await encode('/p', {}, ''), ''), 'unsigned works when no secret is set');
+
+  const U = { id: 900000000077, first_name: 'Bridge' };
+  await say(U, '/start');
+  await post({ key: 'test:bridge:fund', kind: 'test', legs: transferLegs(acct.ADJUST, acct.main(U.id), 10_000_000), memo: 't', actor: null });
+  const o = await createOrder({ userId: U.id, adType: 'member', target: '@bridge_chan', quantity: 2, unitPrice: 1_000_000 });
+  assert.ok(await approveOrder(o.id));
+  const p = campaignPayload(await getOrder(o.id));
+  assert.equal(p.status, 'running');
+  assert.equal(p.username, 'bridge_chan');
+  assert.equal(p.quota, 2);
+
+  const peer = { id: 777, is_bot: true, first_name: 'Ads', username: 'AdsRoshabot' };
+  const ev = (id) => encode('/bridge/events', { events: [{ event_id: id, type: 'join', campaign_id: o.id }] }, '');
+  const fake = { id: 778, is_bot: true, first_name: 'Evil', username: 'EvilBot' };
+  await onMessage({ message_id: mid++, from: fake, chat: { id: 778, type: 'private' }, date: 0, text: await ev('join:x:1') }, CTX);
+  assert.equal(Number((await getOrder(o.id)).delivered), 0, 'other bots are ignored');
+
+  await onMessage({ message_id: mid++, from: peer, chat: { id: 777, type: 'private' }, date: 0, text: await ev('join:x:1') }, CTX);
+  await onMessage({ message_id: mid++, from: peer, chat: { id: 777, type: 'private' }, date: 0, text: await ev('join:x:1') }, CTX);
+  let now = await getOrder(o.id);
+  assert.equal(Number(now.delivered), 1, 'duplicate event applied once');
+  assert.equal(Number(now.charged), 1_000_000);
+  await onMessage({ message_id: mid++, from: peer, chat: { id: 777, type: 'private' }, date: 0, text: await ev('join:x:2') }, CTX);
+  now = await getOrder(o.id);
+  assert.equal(now.status, 'done');
+  assert.equal(Number(now.charged), 2_000_000);
+});

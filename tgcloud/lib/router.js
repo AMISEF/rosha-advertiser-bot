@@ -1,6 +1,7 @@
 // Routes every update to a flow. Flows get `c` = { io, user, isAdmin, session, msg|cb }.
 
 import { makeIo } from './io.js';
+import { isFromPeer, receive } from './bridge.js';
 import { B, MENU_BUTTONS, mainMenu, kb, btn } from './ui.js';
 import { TEST_ID_MIN } from './config.js';
 import { upsertUser, setReferrer, setSource, setFlag } from './users.js';
@@ -106,7 +107,8 @@ async function purgeTestData(io) {
 }
 
 export async function handleMessage(msg, ctx) {
-  if (!msg || !msg.from || msg.from.is_bot) return;
+  if (msg && msg.from && msg.from.is_bot) return (await isFromPeer(msg)) ? receive(msg) : undefined;
+  if (!msg || !msg.from) return;
   if (!msg.chat || msg.chat.type !== 'private') return; // the bot works in private chats only
 
   const c = await context(ctx, msg.from, msg.chat.id, { msg });
