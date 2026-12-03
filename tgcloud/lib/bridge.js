@@ -16,6 +16,9 @@ import { api } from 'sdk';
 import { run, isUniqueError } from './db.js';
 import { getSetting } from './settings.js';
 import { getOrder, metaOf, setDelivered, completeOrder, closeOrder } from './orders.js';
+import { formatUsdt } from './money.js';
+import { faNum } from './digits.js';
+import { kb, btn } from './ui.js';
 
 export const PREFIX = 'ROSHA1';
 const TOLERANCE = 600; // seconds a signed message stays valid (Telegram can delay delivery)
@@ -74,10 +77,28 @@ export async function isFromPeer(msg) {
   return !!peer && String(msg.from.username || '').toLowerCase() === peer.toLowerCase();
 }
 
-async function send(path, body) {
+/** Keep a short trail of bridge traffic (last 500 rows) to check the link. Never throws. */
+export async function logBridge(dir, path, result) {
+  try {
+    await run('INSERT INTO bridge_log (dir, path, result, created_at) VALUES (:d, :p, :r, unixepoch())', {
+      d: dir, p: String(path || '').slice(0, 64), r: String(result || '').slice(0, 300),
+    });
+    await run('DELETE FROM bridge_log WHERE id <= (SELECT MAX(id) FROM bridge_log) - 500');
+  } catch (e) {
+    console.warn('bridge log failed', e?.message || e);
+  }
+}
+
+export async function send(path, body) {
   const { peer, secret } = await config();
   if (!peer) return false;
-  await api.sendMessage({ chat_id: `@${peer}`, text: await encode(path, body, secret) });
+  try {
+    await api.sendMessage({ chat_id: `@${peer}`, text: await encode(path, body, secret) });
+  } catch (e) {
+    await logBridge('out', path, `error: ${e?.description || e?.message || e}`);
+    throw e;
+  }
+  await logBridge('out', path, 'sent');
   return true;
 }
 
@@ -141,12 +162,47 @@ async function claim(eventId) {
   }
 }
 
+/** The order ended on the network: tell the advertiser (as the admin buttons do). Never throws. */
+async function notifyDone(res) {
+  if (!res?.order) return;
+  const o = res.order;
+  try {
+    await api.sendMessage({
+      chat_id: Number(o.user_id),
+      parse_mode: 'HTML',
+      text:
+        `✅ <b>سفارش #${faNum(o.id)} تکمیل شد!</b> 🎉
+
+` +
+        `💸 هزینه نهایی: <b>${formatUsdt(Number(o.charged))}</b>
+` +
+        (res.refunded > 0 ? `↩️ برگشت به کیف پول: <b>${formatUsdt(res.refunded)}</b>
+` : '') +
+        `
+ممنون که روشا را انتخاب کردید. 🙏`,
+      reply_markup: kb([[btn('📋 جزئیات', `o:v:${o.id}`), btn('🚀 سفارش جدید', 'o:new')]]),
+    });
+    if (res.commission > 0 && res.referrerId) {
+      await api.sendMessage({
+        chat_id: res.referrerId,
+        parse_mode: 'HTML',
+        text: `🎁 <b>پورسانت جدید!</b>
+
+<b>${formatUsdt(res.commission)}</b> از سفارش زیرمجموعه شما به کیف پولتان اضافه شد.`,
+      });
+    }
+  } catch (e) {
+    console.warn(`bridge: notify for order ${o.id} failed: ${e?.description || e?.message || e}`);
+  }
+}
+
 async function deliver(o, delivered) {
   const next = Math.min(Number(o.quantity), Math.max(Number(o.delivered), delivered));
   if (next > Number(o.delivered)) await setDelivered(o.id, next);
   if (next >= Number(o.quantity)) {
-    await completeOrder(o.id, null);
+    const res = await completeOrder(o.id, null);
     await syncOrder(o.id);
+    await notifyDone(res);
   }
 }
 
@@ -163,9 +219,12 @@ export async function applyEvent(ev) {
     case 'progress':
       await deliver(o, Number(ev.delivered) || 0);
       return 'progress';
-    case 'close':
-      await closeOrder(o.id, null);
+    case 'close': {
+      const res = await closeOrder(o.id, null);
+      await syncOrder(o.id);
+      await notifyDone(res);
       return 'close';
+    }
     case 'leave':
       // The member was already paid for; refills under a guarantee stay an admin decision.
       return 'leave';
@@ -180,9 +239,17 @@ export async function receive(msg) {
   const m = await decode(msg.text, secret);
   if (!m) {
     console.warn('bridge: rejected message from peer (format, time or signature)');
+    await logBridge('in', '', 'rejected');
     return { bridge: 'rejected' };
   }
-  if (m.path !== '/bridge/events') return { bridge: 'unknown_path' };
+  if (m.path === '/bridge/ping') {
+    await logBridge('in', m.path, 'ping');
+    return { bridge: 'ping' };
+  }
+  if (m.path !== '/bridge/events') {
+    await logBridge('in', m.path, 'unknown_path');
+    return { bridge: 'unknown_path' };
+  }
   const out = [];
   for (const ev of Array.isArray(m.body?.events) ? m.body.events.slice(0, 50) : []) {
     try {
@@ -192,5 +259,6 @@ export async function receive(msg) {
       out.push('error');
     }
   }
+  await logBridge('in', m.path, out.join(','));
   return { bridge: out };
 }

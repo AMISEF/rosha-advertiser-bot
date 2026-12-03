@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sqlite, fixtures } from './mock/sdk.js';
+import { sqlite, fixtures, apiCalls } from './mock/sdk.js';
 import { ddl } from './mock/sdk_db.js';
 import * as schema from '../tgcloud/schema.js';
 import onMessage from '../tgcloud/handlers/message.js';
@@ -834,4 +834,8 @@ test('bridge: sign/verify, peer check, join events charge once and complete the 
   now = await getOrder(o.id);
   assert.equal(now.status, 'done');
   assert.equal(Number(now.charged), 2_000_000);
+  const msgs = apiCalls.filter((x) => x.method === 'sendMessage');
+  assert.ok(msgs.some((x) => x.chat_id === U.id && x.text.includes('تکمیل شد')), 'the advertiser is told the order is done');
+  const done = msgs.filter((x) => x.chat_id === '@AdsRoshabot').at(-1);
+  assert.equal((await decode(done.text, '')).body.status, 'done', 'the network hears the order ended');
 });
