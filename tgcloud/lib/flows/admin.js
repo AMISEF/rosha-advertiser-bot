@@ -14,7 +14,8 @@ import {
 } from '../users.js';
 import { newKey } from '../ids.js';
 import {
-  getOrder, approveOrder, pauseOrder, resumeOrder, refundOrder, completeOrder, setDelivered, ordersByStatus, orderCard,
+  getOrder, approveOrder, pauseOrder, resumeOrder, refundOrder, completeOrder, closeOrder, finishTgAds, setDelivered,
+  ordersByStatus, orderCard, metaOf,
 } from '../orders.js';
 import { approveDeposit, rejectDeposit, getDeposit, depositCard } from './deposit.js';
 import { CANCEL_ROW } from './wallet.js';
@@ -59,7 +60,7 @@ async function scopeTitle(scope, sid) {
   if (scope === R.GLOBAL) return '⚙️ <b>تنظیمات کل</b>\nمقادیر پیش‌فرض همه نوع تبلیغ‌ها و کمپین‌ها.';
   if (scope === R.ADTYPE) return `📦 <b>تنظیمات ${R.AD_TYPES[sid].label}</b>\nبرای همه کمپین‌های این نوع اعمال می‌شود.`;
   const o = await getOrder(sid);
-  return `🎯 <b>تنظیمات کمپین #${faNum(sid)}</b> (${o ? R.AD_TYPES[o.ad_type].label : '?'})\nفقط برای همین کمپین اعمال می‌شود.`;
+  return `🎯 <b>تنظیمات کمپین #${faNum(sid)}</b> (${o ? (R.AD_TYPES[o.ad_type] || { label: o.ad_type }).label : '?'})\nفقط برای همین کمپین اعمال می‌شود.`;
 }
 
 async function renderScope(c, scope, sid) {
@@ -101,7 +102,7 @@ async function orderList(c, status, page) {
   const lines = [title, ''];
   if (!list.length) lines.push('موردی نیست. ✨');
   for (const o of list) {
-    lines.push(`#${faNum(o.id)}  ${R.AD_TYPES[o.ad_type].label}  •  ${faNum(o.quantity)}  •  ${formatUsdt(Number(o.budget))}`);
+    lines.push(`#${faNum(o.id)}  ${(R.AD_TYPES[o.ad_type] || { label: o.ad_type }).label}  •  ${faNum(o.quantity)}  •  ${formatUsdt(Number(o.budget))}`);
     lines.push(`      🎯 ${esc(o.target)}   👤 <code>${o.user_id}</code>`);
   }
   await c.io.edit(lines.join('\n'), {
@@ -119,14 +120,21 @@ async function orderAdminView(c, id, { prefix = '', send = false } = {}) {
   const owner = await getUser(Number(o.user_id));
   const rows = [];
   if (o.status === 'pending') rows.push([btn('✅ تایید و شروع', `a:oa:${id}`, STYLE.SUCCESS), btn('⛔️ رد و بازگشت وجه', `a:or:${id}`, STYLE.DANGER)]);
-  if (o.status === 'active') {
-    rows.push([btn('📈 ثبت پیشرفت', `a:op:${id}`), btn('✅ تکمیل سفارش', `a:od:${id}`, STYLE.SUCCESS)]);
+  const counted = ['member', 'uploader', 'view', 'daily'].includes(o.ad_type);
+  if (o.status === 'active' && o.ad_type === 'tg_ads') {
+    rows.push([btn('📣 ثبت هزینه واقعی و گزارش', `a:tga:${id}`, STYLE.SUCCESS)]);
+    rows.push([btn('⛔️ لغو و بازگشت وجه', `a:oc:${id}`, STYLE.DANGER)]);
+  } else if (o.status === 'active') {
+    rows.push([counted ? btn('📈 ثبت پیشرفت', `a:op:${id}`) : null, btn('✅ تکمیل سفارش', `a:od:${id}`, STYLE.SUCCESS)].filter(Boolean));
+    if (counted) rows.push([btn('🏁 پایان با تحویل فعلی و برگشت باقی‌مانده', `a:ocl:${id}`)]);
     rows.push([btn('⏸ توقف', `a:ops:${id}`), btn('⛔️ لغو و بازگشت وجه', `a:oc:${id}`, STYLE.DANGER)]);
   }
   if (o.status === 'paused') {
     rows.push([btn('▶️ ادامه', `a:ors:${id}`, STYLE.SUCCESS), btn('✅ تکمیل سفارش', `a:od:${id}`)]);
+    if (counted) rows.push([btn('🏁 پایان با تحویل فعلی و برگشت باقی‌مانده', `a:ocl:${id}`)]);
     rows.push([btn('⛔️ لغو و بازگشت وجه', `a:oc:${id}`, STYLE.DANGER)]);
   }
+  if (metaOf(o).post) rows.push([btn('📝 مشاهده پست تبلیغ', `a:opst:${id}`)]);
   rows.push([btn('🎯 تنظیمات این کمپین', `a:sc:${R.CAMPAIGN}:${id}`), btn('👤 سفارش‌دهنده', `a:uv:${o.user_id}`)]);
   rows.push([btn('🔄 بروزرسانی', `a:o:${id}`), btn('🔙 لیست', ['active', 'paused'].includes(o.status) ? 'a:ao:0' : 'a:po:0')]);
   const text = prefix + orderCard(o, { forAdmin: true, owner: owner ? displayName(owner) : String(o.user_id) });
@@ -147,20 +155,23 @@ async function orderApprove(c, id) {
   return orderAdminView(c, id);
 }
 
-async function orderComplete(c, id) {
-  const res = await completeOrder(id, c.user.tgId);
-  if (!res) return c.io.toast('فقط سفارش در حال اجرا قابل تکمیل است.', true);
-  await audit(c.user.tgId, 'order_complete', `order:${id}`, 'active', 'done');
+async function orderComplete(c, id, { partial = false, res = null, send = false } = {}) {
+  res = res || (partial ? await closeOrder(id, c.user.tgId) : await completeOrder(id, c.user.tgId));
+  if (!res) return send ? c.io.send('⚠️ فقط سفارش در حال اجرا قابل تکمیل است.') : c.io.toast('فقط سفارش در حال اجرا قابل تکمیل است.', true);
+  await audit(c.user.tgId, partial ? 'order_close' : 'order_complete', `order:${id}`, 'active', 'done');
   await c.io.toast('✅ تکمیل شد');
   await c.io.notify(
     Number(res.order.user_id),
-    `✅ <b>سفارش #${faNum(id)} با موفقیت تکمیل شد!</b> 🎉\n\nممنون که ${'روشا'} را انتخاب کردید. 🙏`,
-    { reply_markup: kb([[btn('🔁 سفارش مجدد', `o:re:${id}`), btn('📋 جزئیات', `o:v:${id}`)]]) },
+    `✅ <b>سفارش #${faNum(id)} تکمیل شد!</b> 🎉\n\n` +
+      `💸 هزینه نهایی: <b>${formatUsdt(Number(res.order.charged))}</b>\n` +
+      (res.refunded > 0 ? `↩️ برگشت به کیف پول: <b>${formatUsdt(res.refunded)}</b>\n` : '') +
+      `\nممنون که روشا را انتخاب کردید. 🙏`,
+    { reply_markup: kb([[btn('📋 جزئیات', `o:v:${id}`), btn('🚀 سفارش جدید', 'o:new')]]) },
   );
   if (res.commission > 0 && res.referrerId) {
     await c.io.notify(res.referrerId, `🎁 <b>پورسانت جدید!</b>\n\n<b>${formatUsdt(res.commission)}</b> از سفارش زیرمجموعه شما به کیف پولتان اضافه شد.`);
   }
-  return orderAdminView(c, id);
+  return orderAdminView(c, id, { send });
 }
 
 async function askReject(c, id, from) {
@@ -183,7 +194,7 @@ async function doReject(c, id, from, reason) {
     Number(o.user_id),
     `⛔️ <b>سفارش #${faNum(id)} ${status === 'rejected' ? 'رد شد' : 'لغو شد'}</b>\n\n` +
       (reason ? `💬 دلیل: ${esc(reason)}\n\n` : '') +
-      `↩️ مبلغ ${formatUsdt(Number(o.budget))} به کیف پول شما برگشت.`,
+      `↩️ مبلغ ${formatUsdt(o.refunded)} به کیف پول شما برگشت.`,
     { reply_markup: kb([[btn('💬 پشتیبانی', 'sup'), btn('🚀 سفارش جدید', 'o:new')]]) },
   );
   return orderAdminView(c, id, { prefix: '✅ انجام شد و وجه برگشت.\n\n', send: true });
@@ -487,8 +498,10 @@ export async function onState(c, msg) {
     }
     if (n < 0) return c.io.send('⚠️ عدد منفی مجاز نیست.');
     const o = await getOrder(data.id);
+    const res = await setDelivered(data.id, n, c.user.tgId);
+    if (!res.ok && res.error === 'decrease') return c.io.send(`⚠️ کمتر از مقدار قبلی (${faNum(o.delivered)}) نمی‌شود. دوباره بفرستید:`);
     await clearSession(c.user.tgId);
-    if (!(await setDelivered(data.id, n))) return c.io.send('⚠️ این سفارش دیگر فعال نیست.');
+    if (!res.ok) return c.io.send('⚠️ این سفارش دیگر فعال نیست.');
     await c.io.notify(
       Number(o.user_id),
       `📈 <b>پیشرفت سفارش #${faNum(data.id)}</b>\n\n${faNum(n)} از ${faNum(o.quantity)} انجام شد.`,
@@ -496,6 +509,27 @@ export async function onState(c, msg) {
     );
     const hint = n >= Number(o.quantity) ? '✅ تعداد کامل شد؛ می‌توانید سفارش را تکمیل کنید.\n\n' : '✅ ثبت شد.\n\n';
     return orderAdminView(c, data.id, { prefix: hint, send: true });
+  }
+  if (state === 'a.tga.amt') {
+    let spent;
+    try {
+      spent = parseUsdt(msg.text);
+    } catch (e) {
+      if (e instanceof MoneyError) return c.io.send(`⚠️ ${e.message}. مبلغ را دوباره بفرستید:`);
+      throw e;
+    }
+    const o = await getOrder(data.id);
+    if (!o || spent > Number(o.budget)) return c.io.send(`⚠️ هزینه نمی‌تواند بیشتر از بودجه (${formatUsdt(Number(o && o.budget))}) باشد.`);
+    await setSession(c.user.tgId, 'a.tga.rep', { ...data, spent });
+    return c.io.send('📄 گزارش کمپین را بنویسید (برای تبلیغ‌دهنده نمایش داده می‌شود): نمایش، کلیک، نتیجه…', { reply_markup: kb([CANCEL_ROW]) });
+  }
+  if (state === 'a.tga.rep') {
+    const text = String(msg.text || '').trim();
+    if (text.length < 3) return c.io.send('گزارش را کامل‌تر بنویسید.');
+    await clearSession(c.user.tgId);
+    const res = await finishTgAds(data.id, data.spent, text, c.user.tgId);
+    if (!res) return c.io.send('⚠️ این سفارش دیگر در حال اجرا نیست.');
+    return orderComplete(c, data.id, { res, send: true });
   }
   if (state === 'a.user') {
     const who = await userFromMessage(c, msg);
@@ -642,9 +676,32 @@ export async function onCallback(c, parts) {
       return doReject(c, id, c.session.data.from, '');
     case 'od':
       return orderComplete(c, id);
+    case 'ocl':
+      return orderComplete(c, id, { partial: true });
+    case 'tga': {
+      const o = await getOrder(id);
+      if (!o || o.ad_type !== 'tg_ads' || o.status !== 'active') return c.io.toast('فقط سفارش تلگرام ادز در حال اجرا.', true);
+      await c.io.toast();
+      await setSession(c.user.tgId, 'a.tga.amt', { id });
+      return c.io.send(`📣 هزینه واقعی سفارش #${faNum(id)} را به تتر بفرستید (حداکثر ${formatUsdt(Number(o.budget))}).\nباقی بودجه به تبلیغ‌دهنده برمی‌گردد.`, {
+        reply_markup: kb([CANCEL_ROW]),
+      });
+    }
+    case 'opst': {
+      const o = await getOrder(id);
+      const p = o && metaOf(o).post;
+      if (!p) return c.io.toast('پستی ثبت نشده.', true);
+      await c.io.toast();
+      try {
+        await c.io.call('copyMessage', { chat_id: c.io.chatId, from_chat_id: p.chat_id, message_id: p.message_id });
+      } catch {
+        return c.io.send('⚠️ پست در دسترس نیست (احتمالاً تبلیغ‌دهنده آن را حذف کرده).');
+      }
+      return undefined;
+    }
     case 'op': {
       const o = await getOrder(id);
-      if (!o || o.status !== 'active') return c.io.toast('فقط سفارش فعال.', true);
+      if (!o || !['active', 'paused'].includes(o.status)) return c.io.toast('فقط سفارش فعال.', true);
       await c.io.toast();
       await setSession(c.user.tgId, 'a.prog', { id });
       return c.io.send(`📈 تعداد انجام‌شده سفارش #${faNum(id)} را بفرستید (از ${faNum(o.quantity)}).\nالان: ${faNum(o.delivered)}`, {

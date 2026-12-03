@@ -111,12 +111,14 @@ step('U2 amount', U2, '15', ['TXID']);
 step('U2 txid', U2, 'e'.repeat(63) + '2', ['ثبت شد'], { dep2: /a:da:(\d+)/ });
 step('admin approves U2', T, 'cb:a:da:{dep2}', ['شارژ شد']);
 
-step('U2 new order', U2, '🚀 ثبت سفارش جدید', ['ممبر کانال', '0.01 USDT']);
+step('U2 new order', U2, '🚀 ثبت سفارش جدید', ['ممبری', 'o:t:views', 'o:t:tg_ads']);
 step('U2 picks member', U2, 'cb:o:t:member', ['یوزرنیم کانال']);
 step('U2 bad target', U2, 'hello world', ['فاصله']);
 step('U2 target', U2, '@telegram', ['تعداد', 'حداقل: ۱۰۰']);
 step('U2 qty too low', U2, '50', ['حداقل تعداد']);
-step('U2 qty 1000', U2, 'cb:o:q:1000', ['توضیحات']);
+step('U2 qty 1000', U2, 'cb:o:q:1000', ['کف قیمت', '0.01 USDT']);
+step('U2 bid below floor', U2, '0.001', ['کمتر از']);
+step('U2 bids the floor', U2, 'cb:o:bp', ['توضیحات']);
 step('U2 note', U2, 'شروع از امشب', ['پیش‌فاکتور', '10.00 USDT', 'o:ok']);
 step('U2 pays', U2, 'cb:o:ok', ['سفارش شما ثبت شد', 'سفارش جدید'], { ord: /o:v:(\d+)/ });
 step('U2 double pay refused', U2, 'cb:o:ok', ['منقضی']);
@@ -136,6 +138,20 @@ step('U1 amount', U1, '2', ['تایید انتقال']);
 step('U1 confirms', U1, 'cb:w:trok', ['انتقال انجام شد', 'واریز جدید']);
 step('U1 balance 19', U1, '/balance', ['19.00 USDT']);
 step('U1 history', U1, 'cb:w:h:0', ['انتقال وجه', 'پورسانت زیرمجموعه']);
+
+// Telegram Ads (no price setting needed): budget 5, team spends 3, 2 comes back.
+step('U1 picks telegram ads', U1, 'cb:o:t:tg_ads', ['لینک مقصد']);
+step('U1 ads link', U1, 'https://t.me/telegram', ['متن تبلیغ']);
+step('U1 ads text', U1, 'بهترین کانال خبری', ['مخاطب هدف']);
+step('U1 ads audience', U1, 'علاقه‌مندان به اخبار', ['بودجه']);
+step('U1 ads budget', U1, '5', ['پیش‌فاکتور', '5.00 USDT', 'o:ok']);
+step('U1 pays ads', U1, 'cb:o:ok', ['سفارش شما ثبت شد'], { ads: /o:v:(\d+)/ });
+step('admin approves ads', T, 'cb:a:oa:{ads}', ['a:tga:{ads}']);
+step('admin ads cost form', T, 'cb:a:tga:{ads}', ['هزینه واقعی']);
+step('admin ads cost', T, '3', ['گزارش']);
+step('admin ads report', T, '1000 نمایش', ['تکمیل شد', '2.00 USDT']);
+step('U1 balance 16', U1, '/balance', ['16.00 USDT']);
+step('U1 sees ads report', U1, 'cb:o:rp:{ads}', ['1000 نمایش', '3.00 USDT']);
 
 step('U1 add channel form', U1, 'cb:c:add', ['افزودن کانال']);
 step('U1 adds @telegram (real getChat)', U1, '@telegram', ['ذخیره شد']);

@@ -5,7 +5,7 @@ import { BRAND, BOT_USERNAME_FALLBACK } from '../config.js';
 import { botUsername } from '../io.js';
 import { faNum } from '../digits.js';
 import { formatUsdt } from '../money.js';
-import { AD_TYPES } from '../registry.js';
+import { AD_TYPES, JOIN_TYPES, GRADES, SLOTS } from '../registry.js';
 import { getSetting, getSettings } from '../settings.js';
 import { balances, sumKind } from '../ledger.js';
 import { countReferrals } from '../users.js';
@@ -63,18 +63,34 @@ export async function support(c) {
   );
 }
 
+const gradeLine = (map) =>
+  GRADES.filter((g) => map && map[g]).map((g) => `${g}: ${formatUsdt(map[g])}`).join('  |  ');
+
 export async function prices(c) {
   const lines = [`💲 <b>تعرفه‌های ${BRAND}</b>`, ''];
-  for (const [code, ad] of Object.entries(AD_TYPES)) {
+  const soon = (ad) => lines.push(`${ad.label}\n      🔜 به‌زودی`, '');
+  for (const code of JOIN_TYPES) {
+    const ad = AD_TYPES[code];
     const s = await getSettings(['price.per_unit', 'order.min_qty'], { adType: code });
-    const price = s['price.per_unit'];
-    lines.push(
-      price
-        ? `${ad.label}\n      💰 <b>${formatUsdt(price)}</b>  •  ${ad.unit}\n      📦 حداقل سفارش: ${faNum(s['order.min_qty'])}`
-        : `${ad.label}\n      🔜 به‌زودی`,
-    );
-    lines.push('');
+    if (!s['price.per_unit']) soon(ad);
+    else lines.push(`${ad.label}\n      📉 کف قیمت هر عضو: <b>${formatUsdt(s['price.per_unit'])}</b> (قیمت را خودتان پیشنهاد می‌دهید)\n      📦 حداقل سفارش: ${faNum(s['order.min_qty'])}`, '');
   }
+  const view = await getSetting('view.price');
+  if (!gradeLine(view)) soon(AD_TYPES.view);
+  else lines.push(`${AD_TYPES.view.label} (هر ۱۰۰۰ بازدید)\n      ${gradeLine(view)}`, '');
+  const daily = [];
+  for (const [slot, name] of Object.entries(SLOTS)) {
+    const g = gradeLine(await getSetting(`daily.price.${slot}`));
+    if (g) daily.push(`      ${name}: ${g}`);
+  }
+  if (!daily.length) soon(AD_TYPES.daily);
+  else lines.push(`${AD_TYPES.daily.label} (هر کانال)\n${daily.join('\n')}`, '');
+  const proxy = await getSetting('proxy.price');
+  if (!proxy) soon(AD_TYPES.proxy);
+  else lines.push(`${AD_TYPES.proxy.label}\n      💰 <b>${formatUsdt(proxy)}</b>  •  هر ۱۰۰۰ کانکشن در ساعت`, '');
+  const minAds = await getSetting('tg_ads.min_budget');
+  lines.push(`${AD_TYPES.tg_ads.label}\n      💰 بودجه دلخواه` + (minAds ? ` (حداقل ${formatUsdt(minAds)})` : ''), '');
+  lines.push('🏷 گرید A، B و C بر اساس دسته کانال‌هاست؛ جزئیات هنگام سفارش نمایش داده می‌شود.', '');
   lines.push('🚀 برای سفارش روی دکمه زیر بزن.');
   await c.io.send(lines.join('\n'), { reply_markup: kb([[btn(B.NEW_ORDER, 'o:new')]]) });
 }
@@ -102,13 +118,13 @@ export async function referral(c) {
 export async function reports(c) {
   const id = c.user.tgId;
   const rows = await all(
-    'SELECT status, COUNT(*) AS n, COALESCE(SUM(budget), 0) AS b, COALESCE(SUM(delivered), 0) AS d FROM campaigns WHERE user_id = :u GROUP BY status',
+    'SELECT status, COUNT(*) AS n, COALESCE(SUM(charged), 0) AS b, COALESCE(SUM(delivered), 0) AS d FROM campaigns WHERE user_id = :u GROUP BY status',
     { u: id },
   );
   const by = Object.fromEntries(rows.map((r) => [r.status, { n: Number(r.n), b: Number(r.b), d: Number(r.d) }]));
   const n = (s) => (by[s] ? by[s].n : 0);
   const total = rows.reduce((a, r) => a + Number(r.n), 0);
-  const spent = by.done ? by.done.b : 0;
+  const spent = rows.reduce((a, r) => a + Number(r.b), 0);
   const delivered = rows.reduce((a, r) => a + Number(r.d), 0);
   const [bal, deposited] = await Promise.all([balances(id), sumKind(id, 'deposit')]);
   const pendingDeps = await get("SELECT COUNT(*) AS n FROM deposits WHERE user_id = :u AND status = 'pending'", { u: id });
@@ -118,7 +134,7 @@ export async function reports(c) {
       `<b>📋 سفارش‌ها</b>\n` +
       `   • کل سفارش‌ها: ${faNum(total)}\n` +
       `   • ⏳ در انتظار تایید: ${faNum(n('pending'))}\n` +
-      `   • 🟢 در حال اجرا: ${faNum(n('active'))}\n` +
+      `   • 🟢 در حال اجرا: ${faNum(n('active') + n('paused'))}\n` +
       `   • ✅ تکمیل شده: ${faNum(n('done'))}\n` +
       `   • ⛔️ رد یا لغو شده: ${faNum(n('rejected') + n('canceled'))}\n` +
       `   • 📈 مجموع نتایج تحویل‌شده: ${faNum(delivered)}\n\n` +
@@ -126,7 +142,7 @@ export async function reports(c) {
       `   • موجودی قابل استفاده: <b>${formatUsdt(bal.main)}</b>\n` +
       `   • 🔒 رزرو سفارش‌های باز: ${formatUsdt(bal.locked)}\n` +
       `   • 💵 مجموع شارژها: ${formatUsdt(deposited)}\n` +
-      `   • 🧾 هزینه سفارش‌های تکمیل‌شده: ${formatUsdt(spent)}\n` +
+      `   • 🧾 هزینه تبلیغات (تحویل‌شده): ${formatUsdt(spent)}\n` +
       `   • ⏳ واریزهای در انتظار بررسی: ${faNum(pendingDeps ? pendingDeps.n : 0)}`,
     { reply_markup: kb([[btn('📋 سفارش‌های من', 'o:list:0'), btn('🧾 تراکنش‌ها', 'w:h:0')]]) },
   );

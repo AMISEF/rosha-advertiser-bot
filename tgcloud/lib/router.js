@@ -8,6 +8,7 @@ import { getSession, clearSession } from './session.js';
 import { balances } from './ledger.js';
 import { formatUsdt } from './money.js';
 import { run } from './db.js';
+import { backfillCharged } from './orders.js';
 import * as common from './flows/common.js';
 import * as wallet from './flows/wallet.js';
 import * as deposit from './flows/deposit.js';
@@ -110,6 +111,7 @@ export async function handleMessage(msg, ctx) {
 
   const c = await context(ctx, msg.from, msg.chat.id, { msg });
   if (c.io.test && msg.text === '/__purge_test') return purgeTestData(c.io);
+  if (c.io.test && msg.text === '/__backfill_charged') return { backfilled: await backfillCharged() };
   if (c.user.isBanned) {
     await c.io.send(BANNED);
     return c.io.outbox;

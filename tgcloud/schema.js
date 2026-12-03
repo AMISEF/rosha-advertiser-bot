@@ -76,6 +76,13 @@ export const campaigns = table('campaigns', {
   refills: integer('refills').notNull().default(0),
   refillDue: integer('refill_due').notNull().default(0),
   adminNote: text('admin_note').notNull().default(''),
+  // Update 2: money already taken from the reserve (refund is always budget - charged),
+  // grade (A/B/C) for view and daily posts, run window, and per-type details as JSON.
+  charged: integer('charged').notNull().default(0),
+  grade: text('grade').notNull().default(''),
+  startsAt: integer('starts_at').notNull().default(0),
+  endsAt: integer('ends_at').notNull().default(0),
+  meta: text('meta').notNull().default('{}'),
   createdAt: integer('created_at').notNull().default(0),
   updatedAt: integer('updated_at').notNull().default(0),
 }, (t) => ({

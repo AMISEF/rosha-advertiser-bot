@@ -43,7 +43,7 @@ export function mainMenu(isAdmin) {
   return {
     keyboard: rows.map((r) => r.map((cell) => (typeof cell === 'string' ? { text: cell } : cell))),
     resize_keyboard: true,
-    is_persistent: true,
+    is_persistent: false, // the user can fold the menu away
     input_field_placeholder: 'از منوی زیر انتخاب کنید 👇',
   };
 }

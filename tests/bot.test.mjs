@@ -13,6 +13,8 @@ import { parseUsdt, formatUsdt, percentOf, orderTotal, MoneyError } from '../tgc
 import { normalize, parseInteger, faNum } from '../tgcloud/lib/digits.js';
 import * as R from '../tgcloud/lib/registry.js';
 import { parseTarget } from '../tgcloud/lib/targets.js';
+import { toJalali, slotBounds, tehranUnix, dayLabel, upcomingDays, jalaliDate } from '../tgcloud/lib/time.js';
+import { chargeTotal } from '../tgcloud/lib/orders.js';
 import { post, transferLegs, acct, InsufficientFunds, DuplicateTx, LedgerError, validateLegs } from '../tgcloud/lib/ledger.js';
 
 for (const t of Object.values(schema)) for (const q of ddl(t)) sqlite.exec(q);
@@ -22,6 +24,7 @@ const OWNER = { id: 814256165, first_name: 'AMISEF', username: 'Alferd_NobeL' };
 const A = { id: 900000000001, first_name: 'Ali', username: 'ali_test' };
 const B = { id: 900000000002, first_name: 'Bahar', username: 'bahar_test' };
 const C = { id: 900000000003, first_name: 'Cyrus' };
+const F = { id: 900000000006, first_name: 'Farid', username: 'farid_test' };
 
 let mid = 1;
 async function say(from, text, extra = {}) {
@@ -109,6 +112,39 @@ test('settings registry', () => {
   const memberKeys = R.keysForScope(R.ADTYPE, 'member').map((x) => x.key);
   assert.ok(memberKeys.includes('guarantee.enabled') && !memberKeys.includes('timed_post.hours') && !memberKeys.includes('deposit.min.tron'));
   for (const def of R.REGISTRY) assert.ok(`a:ed:c:999999999:${R.indexOfKey(def.key)}`.length <= 64);
+  // Update 2 setting types.
+  assert.deepEqual(R.parseValue(d('view.price'), 'a=1.5, B=1، C=۰٫۶'), { A: 1_500_000, B: 1_000_000, C: 600_000 });
+  assert.deepEqual(R.parseValue(d('view.price'), 'خالی'), {});
+  assert.equal(R.parseValue(d('daily.time.day'), '۹:۰۵'), '09:05');
+  for (const [k, raw] of [['view.price', 'D=1'], ['view.price', 'A1'], ['daily.time.day', '25:00'], ['daily.time.day', '14']]) {
+    assert.throws(() => R.parseValue(d(k), raw), R.SettingError, `${k}=${raw}`);
+  }
+  assert.equal(R.formatValue(d('view.price'), { A: 1_500_000 }), 'A=1.50');
+  assert.ok(R.isUnset(d('view.price'), {}));
+  assert.ok(!R.keysForScope(R.GLOBAL).some((x) => x.key.startsWith('bot_start') || x.key.startsWith('timed_post')), 'removed types hidden');
+  assert.ok(!('bot_start' in R.AD_TYPES) && !('timed_post' in R.AD_TYPES));
+  assert.ok(R.keysForScope(R.ADTYPE, 'uploader').some((x) => x.key === 'guarantee.days'));
+  assert.ok(!R.keysForScope(R.ADTYPE, 'view').some((x) => x.key === 'price.per_unit'));
+});
+
+test('tehran time, jalali dates, slots, charge totals', () => {
+  assert.deepEqual(toJalali(2026, 12, 3), [1405, 9, 12]);
+  assert.deepEqual(toJalali(2025, 3, 21), [1404, 1, 1]);
+  const t = tehranUnix('2026-12-03', '14:00');
+  assert.equal(t, Date.UTC(2026, 11, 3, 10, 30) / 1000);
+  assert.equal(jalaliDate(t, { withTime: true }), '۱۲ آذر ۱۴۰۵، ۱۴:۰۰');
+  assert.equal(dayLabel('2026-12-03'), 'پنج‌شنبه ۱۲ آذر');
+  const times = { day: '14:00', prenight: '21:00', night: '00:00', night_end: '09:00' };
+  assert.deepEqual(slotBounds('day', '2026-12-03', times), [t, t + 86400]);
+  const [ns, ne] = slotBounds('night', '2026-12-03', times);
+  assert.equal(ne - ns, 9 * 3600);
+  const [ps, pe] = slotBounds('night', '2026-12-03', { ...times, night: '23:00', night_end: '08:00' });
+  assert.equal(pe - ps, 9 * 3600);
+  assert.deepEqual(upcomingDays(3, Date.UTC(2026, 11, 3, 21, 0) / 1000), ['2026-12-04', '2026-12-05', '2026-12-06']); // 00:30 Tehran
+  const view = { quantity: 1500, unit_price: 500_000, per: 1000, budget: 750_000 };
+  assert.equal(chargeTotal(view, 1000), 500_000);
+  assert.equal(chargeTotal(view, 9999), 750_000);
+  assert.equal(chargeTotal({ quantity: 3, unit_price: 1, per: 1000, budget: 1 }, 1), 1);
 });
 
 test('target parsing', () => {
@@ -204,7 +240,13 @@ test('admin configures settings', async () => {
   has(await set('t', 'member', 'price.per_unit', '0.01'), 'ذخیره شد');
   has(await set('t', 'member', 'order.min_qty', '100'), 'ذخیره شد');
   has(await set('t', 'member', 'order.max_qty', '100000'), 'ذخیره شد');
-  has(await set('t', 'view', 'price.per_unit', '0.5'), 'ذخیره شد');
+  has(await set('t', 'view', 'price.per_unit', '0.5'), 'کاربرد ندارد'); // views are priced per grade, not per unit
+  await say(OWNER, '✖️ انصراف');
+  has(await set('g', '-', 'view.price', 'A=1.5, B=1, C=0.5'), 'ذخیره شد');
+  has(await set('g', '-', 'daily.price.day', 'A=5, B=3, C=2'), 'ذخیره شد');
+  has(await set('g', '-', 'proxy.price', '0.2'), 'ذخیره شد');
+  has(await set('g', '-', 'tg_ads.min_budget', '50'), 'ذخیره شد');
+  has(await set('g', '-', 'daily.time.day', '۱۵:۳۰'), 'ذخیره شد');
   out = await tap(OWNER, `a:k:t:member:${R.indexOfKey('price.per_unit')}`);
   has(out, '0.01 USDT');
   has(out, 'نوع تبلیغ');
@@ -285,18 +327,22 @@ test('deposit request and admin approval', async () => {
 
 test('order: create, pay, approve, progress, complete, referral commission', async () => {
   let out = await say(B, '🚀 ثبت سفارش جدید');
-  has(out, '👥 ممبر کانال');
-  has(await tap(B, 'o:t:bot_start'), 'یوزرنیم ربات'); // global price 0.005 is inherited by bot_start
-  has(await tap(B, 'o:t:proxy'), 'یوزرنیم کانال');
+  assert.ok(JSON.stringify(out).includes('👥 ممبری'));
+  has(await tap(B, 'o:t:views'), 'کدام سرویس');
+  has(await tap(B, 'o:t:proxy'), 'یوزرنیم کانال عمومی');
+  has(await tap(B, 'o:t:uploader'), 'یوزرنیم کانال'); // global floor 0.005 is inherited by uploader
   out = await tap(B, 'o:t:member');
   has(out, 'یوزرنیم کانال');
   has(await say(B, 'hello world'), 'فاصله');
   out = await say(B, '@goodchannel');
-  has(out, 'تعداد');
+  has(out, 'چند عضو');
   has(await say(B, '50'), 'حداقل تعداد');
   has(await say(B, '200000'), 'حداکثر تعداد');
   has(await say(B, 'abc'), 'به عدد');
   out = await tap(B, 'o:q:1000');
+  has(out, 'کف قیمت');
+  has(await say(B, '0.001'), 'کمتر از');
+  out = await tap(B, 'o:bp');
   has(out, 'توضیحات');
   out = await tap(B, 'o:skip');
   has(out, 'پیش‌فاکتور');
@@ -325,6 +371,11 @@ test('order: create, pay, approve, progress, complete, referral commission', asy
   out = await say(OWNER, '500');
   has(out, 'ثبت شد');
   has(await tap(B, 'o:v:1'), '۵۰٪');
+  assert.equal(bal(acct.REVENUE), 5_000_000, 'delivered members are charged as they come');
+  assert.equal(Number(q1('SELECT charged FROM campaigns WHERE id = 1').charged), 5_000_000);
+  await tap(OWNER, 'a:op:1');
+  has(await say(OWNER, '400'), 'کمتر از مقدار قبلی');
+  await say(OWNER, '✖️ انصراف');
 
   out = await tap(OWNER, 'a:od:1');
   has(out, 'تکمیل شده');
@@ -344,6 +395,7 @@ test('order: insufficient funds, cancel with refund, admin reject, reorder, view
   await tap(C, 'o:t:member');
   await say(C, 'https://t.me/somechannel');
   await say(C, '100');
+  await say(C, '0.01');
   let out = await say(C, 'لطفاً سریع شروع شود');
   has(out, 'موجودی کافی نیست');
   assert.ok(!JSON.stringify(out).includes('"o:ok"'));
@@ -354,6 +406,7 @@ test('order: insufficient funds, cancel with refund, admin reject, reorder, view
   await tap(B, 'o:t:member');
   await say(B, '@goodchannel');
   await tap(B, 'o:q:500');
+  await tap(B, 'o:bp');
   await tap(B, 'o:skip');
   await tap(B, 'o:ok');
   assert.equal(bal(acct.main(B.id)), 5_000_000);
@@ -369,6 +422,7 @@ test('order: insufficient funds, cancel with refund, admin reject, reorder, view
   out = await tap(B, 'o:re:1');
   has(out, '@goodchannel');
   await tap(B, 'o:q:100');
+  await tap(B, 'o:bp');
   await say(B, 'note for admin');
   await tap(B, 'o:ok');
   assert.equal(bal(acct.main(B.id)), 9_000_000);
@@ -378,15 +432,123 @@ test('order: insufficient funds, cancel with refund, admin reject, reorder, view
   assert.ok(out.some((o) => o.chat_id === B.id && /کانال با قوانین مطابقت ندارد/.test(o.text)));
   assert.equal(bal(acct.main(B.id)), 10_000_000);
 
-  // View order: post link required; 1500 views at 0.5 per 1000 = 0.75.
-  await tap(A, 'o:new');
-  await tap(A, 'o:t:view');
-  has(await say(A, '@goodchannel'), 'لینک پست');
-  await say(A, 'https://t.me/goodchannel/42');
-  await say(A, '1500');
-  out = await tap(A, 'o:skip');
+  // F is funded directly so these orders leave A and B balances alone.
+  await say(F, '/start');
+  await post({ key: 'fund:F', kind: 'adjust', legs: transferLegs(acct.ADJUST, acct.main(F.id), 100_000_000) });
+  // View order: grade C (0.5 per 1000), 1500 views = 0.75, post sent directly (copy mode).
+  await tap(F, 'o:new');
+  await tap(F, 'o:t:views');
+  out = await tap(F, 'o:t:view');
+  has(out, 'گرید A');
+  has(out, 'خبری');
+  has(await tap(F, 'o:g:D'), 'قیمت‌گذاری نشده');
+  await tap(F, 'o:g:C');
+  has(await say(F, '1500'), 'پست تبلیغ');
+  has(await say(F, '', { text: undefined, sticker: { file_id: 's' } }), 'قابل ثبت نیست');
+  out = await say(F, 'بهترین فروشگاه آنلاین');
   has(out, '0.75 USDT');
-  await say(A, '/cancel');
+  has(out, 'انتشار جداگانه');
+  out = await tap(F, 'o:ok');
+  has(out, 'سفارش شما ثبت شد');
+  assert.ok(out.some((o) => o.method === 'copyMessage' && o.chat_id === OWNER.id), 'admins get a copy of the post');
+  const viewId = Number(q1("SELECT MAX(id) AS id FROM campaigns WHERE ad_type = 'view'").id);
+  const vo = q1('SELECT * FROM campaigns WHERE id = ?', viewId);
+  assert.equal(vo.grade, 'C');
+  assert.equal(Number(vo.budget), 750_000);
+  assert.equal(JSON.parse(vo.meta).post.mode, 'copy');
+  // Admin approves, records 1000 views (0.50 charged), then ends early: 0.25 back.
+  await tap(OWNER, `a:oa:${viewId}`);
+  await tap(OWNER, `a:op:${viewId}`);
+  await say(OWNER, '1000');
+  const aMain = bal(acct.main(F.id));
+  has(await tap(F, `o:x:${viewId}`), 'قابل لغو نیست'); // running views cannot be canceled by the user
+  out = await tap(OWNER, `a:ocl:${viewId}`);
+  assert.ok(out.some((o) => o.chat_id === F.id && /0\.25 USDT/.test(o.text)), 'advertiser told about the refund');
+  assert.equal(bal(acct.main(F.id)), aMain + 250_000);
+
+  // Forwarded from a public channel: choose forward mode.
+  await tap(F, 'o:new');
+  await tap(F, 'o:t:view');
+  await tap(F, 'o:g:A');
+  await say(F, '1000');
+  out = await say(F, 'promo', { forward_origin: { type: 'channel', chat: { id: -1001, username: 'goodchannel', type: 'channel' }, message_id: 77 } });
+  has(out, 'نحوه انتشار');
+  out = await tap(F, 'o:m:forward');
+  has(out, 'فوروارد از کانال');
+  has(out, '1.50 USDT');
+  await say(F, '/cancel');
+  invariants();
+});
+
+test('daily post, proxy and telegram ads orders', async () => {
+  // Daily post: slot -> date -> grade -> channels -> post.
+  await tap(F, 'o:new');
+  await tap(F, 'o:t:views');
+  let out = await tap(F, 'o:t:daily');
+  assert.ok(JSON.stringify(out).includes('15:30'), 'slot time on the button');
+  out = await tap(F, 'o:sl:day');
+  const dates = JSON.stringify(out).match(/o:dt:(\d{4}-\d{2}-\d{2})/g);
+  assert.ok(dates && dates.length >= 6, 'upcoming days offered');
+  const date = dates[1].slice(5);
+  out = await tap(F, `o:dt:${date}`);
+  has(out, 'هر کانال');
+  await tap(F, 'o:g:B');
+  has(await say(F, '2'), 'پست تبلیغ');
+  out = await say(F, 'تخفیف ویژه');
+  has(out, '6.00 USDT');
+  has(out, '۱۵:۳۰');
+  out = await tap(F, 'o:ok');
+  const dId = Number(q1("SELECT MAX(id) AS id FROM campaigns WHERE ad_type = 'daily'").id);
+  const d = q1('SELECT * FROM campaigns WHERE id = ?', dId);
+  assert.equal(Number(d.starts_at), tehranUnix(date, '15:30'));
+  assert.equal(JSON.parse(d.meta).slot, 'day');
+  has(await tap(F, 'o:sl:day'), 'منقضی');
+
+  // Proxy: channel -> thousands -> hours -> date -> hour; 50k * 10h * 0.2 = 100 (more than F has).
+  await tap(F, 'o:new');
+  await tap(F, 'o:t:proxy');
+  has(await say(F, '-1001234567890'), 'آیدی عددی');
+  await say(F, '@goodchannel');
+  await say(F, '50');
+  has(await say(F, '500'), 'بین ۱ تا ۱۶۸');
+  out = await say(F, '10');
+  const pdates = JSON.stringify(out).match(/o:dt:(\d{4}-\d{2}-\d{2})/g);
+  out = await tap(F, `o:dt:${pdates[1].slice(5)}`);
+  has(out, 'ساعت شروع');
+  out = await tap(F, 'o:hr:10');
+  has(out, '100.00 USDT');
+  has(out, 'موجودی کافی نیست');
+  await say(F, '/cancel');
+
+  // Telegram Ads: A has enough; admin records 45 spent + report, the rest comes back.
+  await tap(F, 'o:new');
+  await tap(F, 'o:t:tg_ads');
+  has(await say(F, 'google.com'), 'لینک تلگرامی');
+  await say(F, 'https://t.me/goodchannel');
+  has(await say(F, 'x'.repeat(161)), '۱۶۱');
+  await say(F, 'بهترین کانال خبری');
+  await say(F, 'علاقه‌مندان به اخبار اقتصادی');
+  has(await say(F, '10'), 'حداقل بودجه');
+  out = await say(F, '50');
+  has(out, '50.00 USDT');
+  await tap(F, 'o:ok');
+  const tId = Number(q1("SELECT MAX(id) AS id FROM campaigns WHERE ad_type = 'tg_ads'").id);
+  assert.ok(tId > 0, 'tg_ads order created');
+  await tap(OWNER, `a:oa:${tId}`);
+  const before = bal(acct.main(F.id));
+  out = await tap(OWNER, `a:tga:${tId}`);
+  has(out, 'هزینه واقعی');
+  has(await say(OWNER, '70'), 'بیشتر از بودجه');
+  await say(OWNER, '45');
+  out = await say(OWNER, '120 هزار نمایش، 900 کلیک');
+  assert.ok(out.some((o) => o.chat_id === F.id && /5\.00 USDT/.test(o.text)));
+  assert.equal(bal(acct.main(F.id)), before + 5_000_000);
+  assert.equal(q1('SELECT status FROM campaigns WHERE id = ?', tId).status, 'done');
+  out = await tap(F, `o:v:${tId}`);
+  assert.ok(JSON.stringify(out).includes(`o:rp:${tId}`));
+  out = await tap(F, `o:rp:${tId}`);
+  has(out, '900 کلیک');
+  has(out, '45.00 USDT');
   invariants();
 });
 
@@ -439,7 +601,7 @@ test('channels: add, duplicate, unknown, order from saved channel, delete', asyn
   out = await tap(A, `o:ch:${chId}`);
   has(out, '@goodchannel');
   out = await tap(A, 'o:t:member');
-  has(out, 'تعداد'); // target was preset, straight to quantity
+  has(out, 'چند عضو'); // target was preset, straight to quantity
   await say(A, '/cancel');
   // Forwarded post from a channel adds it too.
   sqlite.exec('DELETE FROM channels');
@@ -538,7 +700,7 @@ test('admin: broadcast, stats, campaign settings, blocked users', async () => {
 
   out = await tap(OWNER, 'a:st');
   has(out, 'آمار ربات');
-  has(out, '9.00 USDT'); // revenue
+  has(out, formatUsdt(bal(acct.REVENUE))); // revenue
 
   await tap(OWNER, 'a:cmp');
   has(await say(OWNER, '999'), 'پیدا نشد');
@@ -590,6 +752,7 @@ test('phase 1: source tracking, pause/resume, partial cancel, sales report', asy
   await tap(A, 'o:t:member');
   await say(A, '@phase1test');
   await say(A, '1000');
+  await tap(A, 'o:bp');
   let out = await tap(A, 'o:skip');
   has(out, 'ضمانت ریزش: ۷ روز');
   out = await tap(A, 'o:ok');
