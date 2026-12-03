@@ -114,7 +114,7 @@ step('admin approves U2', T, 'cb:a:da:{dep2}', ['شارژ شد']);
 step('U2 new order', U2, '🚀 ثبت سفارش جدید', ['ممبری', 'o:t:views', 'o:t:tg_ads']);
 step('U2 picks member', U2, 'cb:o:t:member', ['یوزرنیم کانال']);
 step('U2 bad target', U2, 'hello world', ['فاصله']);
-step('U2 target', U2, '@telegram', ['تعداد', 'حداقل: ۱۰۰']);
+step('U2 target', U2, '@telegram', ['چند عضو', 'حداقل: ۱۰۰']);
 step('U2 qty too low', U2, '50', ['حداقل تعداد']);
 step('U2 qty 1000', U2, 'cb:o:q:1000', ['کف قیمت', '0.01 USDT']);
 step('U2 bid below floor', U2, '0.001', ['کمتر از']);
