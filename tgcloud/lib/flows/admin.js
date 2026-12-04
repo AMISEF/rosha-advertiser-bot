@@ -1,4 +1,5 @@
-// Admin panel: settings (3 layers), orders, deposits, users, admins, broadcast, stats.
+// Admin panel: advertising requests, settings, users, admins, broadcast, stats.
+// Orders and deposits from the old paid flow stay reachable only while such records are open.
 
 import { btn, kb, esc, LINE, faDate, pager, STATUS, STYLE, mainMenu } from '../ui.js';
 import { syncOrder } from '../bridge.js';
@@ -20,45 +21,119 @@ import {
 } from '../orders.js';
 import { approveDeposit, rejectDeposit, getDeposit, depositCard } from './deposit.js';
 import { CANCEL_ROW } from './wallet.js';
+import {
+  REQUEST_STATUS, getRequest, requestsByStatus, countByStatus, setRequestStatus, requestCard, typeLabel,
+} from '../requests.js';
+import { referrerLabel } from './requests.js';
 
 const isOwner = (c) => c.user.tgId === OWNER_ID;
-const back = (data, label = '🔙 بازگشت') => [btn(label, data)];
+const back = (data, label = '↩️ بازگشت') => [btn(label, data)];
 
 // ------------------------------------------------------------ home
 
 async function counts() {
-  const [po, pd] = await Promise.all([
+  const [po, ao, pd, rq] = await Promise.all([
     get("SELECT COUNT(*) AS n FROM campaigns WHERE status = 'pending'", {}),
+    get("SELECT COUNT(*) AS n FROM campaigns WHERE status IN ('active', 'paused')", {}),
     get("SELECT COUNT(*) AS n FROM deposits WHERE status = 'pending'", {}),
+    countByStatus(),
   ]);
-  return { po: Number(po.n), pd: Number(pd.n) };
+  return { po: Number(po.n), ao: Number(ao.n), pd: Number(pd.n), rNew: rq.new || 0, rTalk: rq.talking || 0 };
 }
 
 export async function adminHome(c, { edit = false } = {}) {
   await clearSession(c.user.tgId);
   const n = await counts();
   const text =
-    `🛠 <b>پنل مدیریت</b>\n\n` +
+    `⚙️ <b>پنل مدیریت</b>\n\n` +
     `👋 سلام ${esc(c.user.firstName)}${isOwner(c) ? ' (مالک ربات 👑)' : ''}\n\n` +
-    `🧾 سفارش‌های در انتظار: <b>${faNum(n.po)}</b>\n` +
-    `💵 واریزهای در انتظار: <b>${faNum(n.pd)}</b>\n\n` +
+    `📥 درخواست‌های جدید: <b>${faNum(n.rNew)}</b>\n` +
+    `🤝 در حال هماهنگی: <b>${faNum(n.rTalk)}</b>\n\n` +
     `یک بخش را انتخاب کنید 👇`;
-  const markup = kb([
-    [btn(`🧾 سفارش‌های در انتظار (${faNum(n.po)})`, 'a:po:0', n.po ? STYLE.PRIMARY : null), btn('🟢 سفارش‌های فعال', 'a:ao:0')],
-    [btn(`💵 واریزهای در انتظار (${faNum(n.pd)})`, 'a:pd:0', n.pd ? STYLE.PRIMARY : null)],
-    [btn('⚙️ تنظیمات کل', `a:sc:${R.GLOBAL}:-`), btn('📦 تنظیمات نوع تبلیغ', 'a:at')],
-    [btn('🎯 تنظیمات یک کمپین', 'a:cmp')],
+  const rows = [
+    [btn(`📥 درخواست‌های جدید (${faNum(n.rNew)})`, 'a:rl:n:0', n.rNew ? STYLE.PRIMARY : null)],
+    [btn(`🤝 در حال هماهنگی (${faNum(n.rTalk)})`, 'a:rl:t:0'), btn('🗄 بایگانی', 'a:rl:x:0')],
+  ];
+  // Leftovers of the old paid flow: shown only while something is still open.
+  if (n.po || n.ao) rows.push([btn(`🧾 سفارش‌های قدیمی در انتظار (${faNum(n.po)})`, 'a:po:0'), btn(`🟢 قدیمی فعال (${faNum(n.ao)})`, 'a:ao:0')]);
+  if (n.pd) rows.push([btn(`💵 واریزهای قدیمی در انتظار (${faNum(n.pd)})`, 'a:pd:0', STYLE.PRIMARY)]);
+  rows.push(
+    [btn('🛠 تنظیمات', `a:sc:${R.GLOBAL}:-`)],
     [btn('👤 مدیریت کاربر', 'a:u'), btn('👮 مدیران', 'a:adm')],
-    [btn('📣 پیام همگانی', 'a:bc'), btn('📊 گزارش فروش', 'a:sr'), btn('📈 آمار', 'a:st')],
-  ]);
+    [btn('📣 پیام همگانی', 'a:bc'), btn('📈 آمار', 'a:st')],
+  );
+  const markup = kb(rows);
   if (edit) await c.io.edit(text, { reply_markup: markup });
   else await c.io.send(text, { reply_markup: markup });
+}
+
+// ------------------------------------------------------------ requests
+
+const BUCKETS = {
+  n: { title: '📥 <b>درخواست‌های جدید</b>', statuses: ['new'] },
+  t: { title: '🤝 <b>در حال هماهنگی</b>', statuses: ['talking'] },
+  x: { title: '🗄 <b>بایگانی درخواست‌ها</b>', statuses: ['done', 'closed'] },
+};
+
+async function requestList(c, bucket, page) {
+  const b = BUCKETS[bucket] || BUCKETS.n;
+  const size = LIMITS.pageSize;
+  const rows = await requestsByStatus(b.statuses, { limit: size, offset: page * size });
+  const list = rows.slice(0, size);
+  const lines = [b.title, ''];
+  if (!list.length) lines.push('موردی نیست. ✨');
+  for (const r of list) {
+    lines.push(`<b>#${faNum(r.id)}</b> | ${typeLabel(r.ad_type)} | ${esc(r.target)}`);
+    lines.push(`      ${r.category ? `🗂 ${esc(r.category)} | ` : ''}🕒 ${faDate(Number(r.created_at))}${bucket === 'x' ? ` | ${REQUEST_STATUS[r.status]}` : ''}`);
+  }
+  await c.io.edit(lines.join('\n'), {
+    reply_markup: kb([
+      ...list.map((r) => [btn(`🔎 درخواست #${faNum(r.id)}`, `a:rv:${r.id}`)]),
+      pager(`a:rl:${bucket}`, page, rows.length > size),
+      back('a:home'),
+    ]),
+  });
+}
+
+async function requestView(c, id, { prefix = '' } = {}) {
+  const r = await getRequest(id);
+  if (!r) return c.io.toast('درخواست پیدا نشد.', true);
+  const u = await getUser(Number(r.user_id));
+  const who = u && u.username ? `@${esc(u.username)}` : `<a href="tg://user?id=${r.user_id}">${esc((u && u.firstName) || r.user_id)}</a>`;
+  const statusBtn = (status, label, style = null) => (r.status === status ? null : btn(label, `a:rs:${id}:${status}`, style));
+  const rows = [
+    [statusBtn('talking', '🤝 در حال هماهنگی', STYLE.PRIMARY)].filter(Boolean),
+    [statusBtn('done', '✅ انجام شد', STYLE.SUCCESS), statusBtn('closed', '✖️ بستن', STYLE.DANGER)].filter(Boolean),
+    u && u.username ? [{ text: '💬 پیام به درخواست‌دهنده', url: `https://t.me/${u.username}` }] : null,
+    [btn('👤 پروفایل کاربر', `a:uv:${r.user_id}`)],
+    back(r.status === 'new' ? 'a:rl:n:0' : r.status === 'talking' ? 'a:rl:t:0' : 'a:rl:x:0', '↩️ لیست'),
+  ];
+  const referrer = await referrerLabel(u && u.referrerId);
+  await c.io.edit(prefix + requestCard(r, { owner: `${who} (<code>${r.user_id}</code>)`, referrer }), { reply_markup: kb(rows) });
+}
+
+const USER_STATUS_TEXT = {
+  talking: 'کارشناس روشا در حال هماهنگی درخواست شماست. 🤝',
+  done: 'درخواست شما انجام شد. از اعتمادتان ممنونیم 🌱',
+  closed: 'درخواست شما بسته شد. برای درخواست تازه، «🚀 ثبت درخواست تبلیغ» را بزنید.',
+};
+
+async function requestSetStatus(c, id, status) {
+  if (!REQUEST_STATUS[status]) return c.io.toast();
+  const before = await getRequest(id);
+  if (!before) return c.io.toast('درخواست پیدا نشد.', true);
+  if (before.status === status) return c.io.toast('همین وضعیت را دارد.');
+  const r = await setRequestStatus(id, status, c.user.tgId);
+  await audit(c.user.tgId, 'request_status', `request:${id}`, before.status, status);
+  await c.io.toast(REQUEST_STATUS[status]);
+  await c.io.notify(Number(r.user_id), `📋 <b>درخواست #${faNum(id)}</b>\n\n${USER_STATUS_TEXT[status]}`);
+  return requestView(c, id);
 }
 
 // ------------------------------------------------------------ settings
 
 async function scopeTitle(scope, sid) {
-  if (scope === R.GLOBAL) return '⚙️ <b>تنظیمات کل</b>\nمقادیر پیش‌فرض همه نوع تبلیغ‌ها و کمپین‌ها.';
+  if (scope === R.GLOBAL) return '🛠 <b>تنظیمات</b>\nروی هر مورد بزنید تا مقدارش را ببینید یا تغییر دهید.';
   if (scope === R.ADTYPE) return `📦 <b>تنظیمات ${R.AD_TYPES[sid].label}</b>\nبرای همه کمپین‌های این نوع اعمال می‌شود.`;
   const o = await getOrder(sid);
   return `🎯 <b>تنظیمات کمپین #${faNum(sid)}</b> (${o ? (R.AD_TYPES[o.ad_type] || { label: o.ad_type }).label : '?'})\nفقط برای همین کمپین اعمال می‌شود.`;
@@ -67,12 +142,12 @@ async function scopeTitle(scope, sid) {
 async function renderScope(c, scope, sid) {
   const items = await effectiveAll(scope, sid);
   const rows = items.map((e) => {
-    let text = `${e.unset ? '⚠️ ' : ''}${e.def.label}: ${e.display}${e.own ? '' : ' ↩︎'}`;
+    let text = `${e.unset ? '⚠️ ' : ''}${e.def.label}: ${e.display}${e.own || scope === R.GLOBAL ? '' : ' ↩︎'}`;
     if (text.length > 60) text = text.slice(0, 57) + '…';
     return [btn(text, `a:k:${scope}:${sid}:${R.indexOfKey(e.def.key)}`)];
   });
   rows.push(back(scope === R.ADTYPE ? 'a:at' : scope === R.CAMPAIGN ? `a:o:${sid}` : 'a:home'));
-  const legend = '\n\n↩︎ یعنی مقدار از سطح بالاتر آمده.\n⚠️ یعنی تنظیم ضروری هنوز مقدار نگرفته.';
+  const legend = scope === R.GLOBAL ? '\n\n⚠️ یعنی تنظیم ضروری هنوز مقدار نگرفته.' : '\n\n↩︎ یعنی مقدار از سطح بالاتر آمده.\n⚠️ یعنی تنظیم ضروری هنوز مقدار نگرفته.';
   await c.io.edit((await scopeTitle(scope, sid)) + legend, { reply_markup: kb(rows) });
 }
 
@@ -137,7 +212,7 @@ async function orderAdminView(c, id, { prefix = '', send = false } = {}) {
   }
   if (metaOf(o).post) rows.push([btn('📝 مشاهده پست تبلیغ', `a:opst:${id}`)]);
   rows.push([btn('🎯 تنظیمات این کمپین', `a:sc:${R.CAMPAIGN}:${id}`), btn('👤 سفارش‌دهنده', `a:uv:${o.user_id}`)]);
-  rows.push([btn('🔄 بروزرسانی', `a:o:${id}`), btn('🔙 لیست', ['active', 'paused'].includes(o.status) ? 'a:ao:0' : 'a:po:0')]);
+  rows.push([btn('🔄 بروزرسانی', `a:o:${id}`), btn('↩️ لیست', ['active', 'paused'].includes(o.status) ? 'a:ao:0' : 'a:po:0')]);
   const text = prefix + orderCard(o, { forAdmin: true, owner: owner ? displayName(owner) : String(o.user_id) });
   if (send) await c.io.send(text, { reply_markup: kb(rows) });
   else await c.io.edit(text, { reply_markup: kb(rows) });
@@ -233,7 +308,7 @@ async function depositView(c, id, prefix = '', { send = false } = {}) {
         [btn('✏️ تایید با مبلغ دیگر', `a:dam:${id}`), btn('⛔️ رد', `a:dr:${id}`, STYLE.DANGER)],
       ]
     : [];
-  rows.push([btn('👤 کاربر', `a:uv:${d.user_id}`), btn('🔙 لیست', 'a:pd:0')]);
+  rows.push([btn('👤 کاربر', `a:uv:${d.user_id}`), btn('↩️ لیست', 'a:pd:0')]);
   const text = prefix + (await depositCard(d));
   if (send) await c.io.send(text, { reply_markup: kb(rows) });
   else await c.io.edit(text, { reply_markup: kb(rows) });
@@ -265,10 +340,10 @@ async function depositDecide(c, id, approve, { actualAmount = null, reason = '',
 async function userCard(c, tgId, { send = false, prefix = '' } = {}) {
   const u = await getUser(tgId);
   if (!u) return send ? c.io.send('🔍 کاربر پیدا نشد.') : c.io.toast('کاربر پیدا نشد.', true);
-  const [bal, refs, orders] = await Promise.all([
+  const [bal, refs, reqs] = await Promise.all([
     balances(tgId),
     countReferrals(tgId),
-    get('SELECT COUNT(*) AS n FROM campaigns WHERE user_id = :u AND status <> :d', { u: tgId, d: 'draft' }),
+    get('SELECT COUNT(*) AS n FROM requests WHERE user_id = :u', { u: tgId }),
   ]);
   const text =
     `${prefix}👤 <b>اطلاعات کاربر</b>\n${LINE}\n` +
@@ -277,14 +352,15 @@ async function userCard(c, tgId, { send = false, prefix = '' } = {}) {
     `🆔 آیدی عددی: <code>${u.tgId}</code>\n` +
     `📅 عضویت: ${faDate(u.createdAt)}\n` +
     `👁 آخرین فعالیت: ${faDate(u.lastSeenAt)}\n\n` +
-    `💰 موجودی: <b>${formatUsdt(bal.main)}</b>\n` +
-    `🔒 رزرو: ${formatUsdt(bal.locked)}\n` +
-    `📋 سفارش‌ها: ${faNum(orders.n)}   👥 زیرمجموعه: ${faNum(refs)}\n\n` +
+    `📋 درخواست‌ها: ${faNum(reqs.n)}   👥 دعوت‌شده‌ها: ${faNum(refs)}\n` +
+    (u.referrerId ? `🤝 معرف: ${await referrerLabel(u.referrerId)}\n` : '') +
+    (bal.main || bal.locked ? `💰 موجودی قدیمی: ${formatUsdt(bal.main)}${bal.locked ? ` (رزرو ${formatUsdt(bal.locked)})` : ''}\n` : '') +
+    `\n` +
     `وضعیت: ${u.isBanned ? '🚫 مسدود' : '✅ فعال'}${u.isAdmin ? '   👮 مدیر' : ''}${u.blocked ? '   📵 ربات را بلاک کرده' : ''}`;
   const rows = [
-    [btn('💰 افزایش/کاهش موجودی', `a:uj:${tgId}`)],
+    bal.main ? [btn('💰 اصلاح موجودی قدیمی', `a:uj:${tgId}`)] : null,
     [btn(u.isBanned ? '✅ رفع مسدودی' : '🚫 مسدود کردن', `a:ub:${tgId}`), btn('✉️ پیام به کاربر', `a:um:${tgId}`)],
-    [btn('🔄 بروزرسانی', `a:uv:${tgId}`), btn('🔙 پنل', 'a:home')],
+    [btn('🔄 بروزرسانی', `a:uv:${tgId}`), btn('↩️ پنل', 'a:home')],
   ];
   if (send) await c.io.send(text, { reply_markup: kb(rows) });
   else await c.io.edit(text, { reply_markup: kb(rows) });
@@ -357,36 +433,29 @@ async function adminsView(c, { send = false, prefix = '' } = {}) {
 
 async function stats(c) {
   const q = (sql, p = {}) => get(sql, p);
-  const [users, today, active, banned, blocked, ord, sums, sys, deps] = await Promise.all([
+  const [users, today, active, banned, blocked, reqs, reqToday, byType] = await Promise.all([
     q('SELECT COUNT(*) AS n FROM users'),
     q('SELECT COUNT(*) AS n FROM users WHERE created_at >= unixepoch() - 86400'),
     q('SELECT COUNT(*) AS n FROM users WHERE last_seen_at >= unixepoch() - 86400'),
     q('SELECT COUNT(*) AS n FROM users WHERE is_banned = 1'),
     q('SELECT COUNT(*) AS n FROM users WHERE blocked = 1'),
-    all("SELECT status, COUNT(*) AS n FROM campaigns WHERE status <> 'draft' GROUP BY status"),
-    q(`SELECT
-         COALESCE(SUM(CASE WHEN account LIKE 'u:%:main' THEN amount END), 0) AS main,
-         COALESCE(SUM(CASE WHEN account LIKE 'u:%:locked' THEN amount END), 0) AS locked
-       FROM ledger`),
-    all("SELECT account, COALESCE(SUM(amount), 0) AS b FROM ledger WHERE account LIKE 'sys:%' GROUP BY account"),
-    q("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS s FROM deposits WHERE status = 'approved'"),
+    countByStatus(),
+    q('SELECT COUNT(*) AS n FROM requests WHERE created_at >= unixepoch() - 86400'),
+    all('SELECT ad_type, COUNT(*) AS n FROM requests GROUP BY ad_type ORDER BY n DESC'),
   ]);
-  const o = Object.fromEntries(ord.map((r) => [r.status, Number(r.n)]));
-  const s = Object.fromEntries(sys.map((r) => [r.account, Number(r.b)]));
+  const total = Object.values(reqs).reduce((a, n) => a + n, 0);
+  const types = byType.map((r) => `   • ${typeLabel(r.ad_type)}: ${faNum(r.n)}`).join('\n') || '   • —';
   await c.io.edit(
-    `📊 <b>آمار ربات</b>\n\n` +
+    `📈 <b>آمار ربات</b>\n\n` +
       `<b>👥 کاربران</b>\n` +
       `   • کل: ${faNum(users.n)}\n   • جدید ۲۴ ساعت: ${faNum(today.n)}\n   • فعال ۲۴ ساعت: ${faNum(active.n)}\n` +
       `   • مسدود: ${faNum(banned.n)}   • بلاک کرده: ${faNum(blocked.n)}\n\n` +
-      `<b>🧾 سفارش‌ها</b>\n` +
-      `   • ⏳ در انتظار: ${faNum(o.pending || 0)}   • 🟢 فعال: ${faNum(o.active || 0)}   • ⏸ متوقف: ${faNum(o.paused || 0)}\n` +
-      `   • ✅ تکمیل: ${faNum(o.done || 0)}   • ⛔️ رد/لغو: ${faNum((o.rejected || 0) + (o.canceled || 0))}\n\n` +
-      `<b>💰 مالی</b>\n` +
-      `   • موجودی کاربران: ${formatUsdt(Number(sums.main))}\n` +
-      `   • رزرو سفارش‌ها: ${formatUsdt(Number(sums.locked))}\n` +
-      `   • درآمد پلتفرم: <b>${formatUsdt(s[acct.REVENUE] || 0)}</b>\n` +
-      `   • واریزهای تاییدشده: ${faNum(deps.n)} مورد، ${formatUsdt(Number(deps.s))}`,
-    { reply_markup: kb([[btn('🔄 بروزرسانی', 'a:st'), btn('🔙 پنل', 'a:home')]]) },
+      `<b>📋 درخواست‌ها</b>\n` +
+      `   • کل: ${faNum(total)}   • ۲۴ ساعت: ${faNum(reqToday.n)}\n` +
+      `   • ⏳ جدید: ${faNum(reqs.new || 0)}   • 🤝 هماهنگی: ${faNum(reqs.talking || 0)}\n` +
+      `   • ✅ انجام شد: ${faNum(reqs.done || 0)}   • ✖️ بسته: ${faNum(reqs.closed || 0)}\n\n` +
+      `<b>🏷 بر اساس نوع</b>\n${types}`,
+    { reply_markup: kb([[btn('🔄 بروزرسانی', 'a:st'), btn('↩️ پنل', 'a:home')]]) },
   );
 }
 
@@ -407,7 +476,7 @@ async function salesReport(c) {
       `💰 موجودی حساب درآمد (فروش + کارمزد): <b>${formatUsdt(Number(revRow.b))}</b>\n\n` +
       `👥 تبلیغ‌دهنده با سفارش تاییدشده: <b>${faNum(advRow.n)}</b>\n` +
       `📋 سفارش‌ها: ${statusSummary}`,
-    { reply_markup: kb([[btn('🔄 بروزرسانی', 'a:sr'), btn('🔙 پنل', 'a:home')]]) },
+    { reply_markup: kb([[btn('🔄 بروزرسانی', 'a:sr'), btn('↩️ پنل', 'a:home')]]) },
   );
 }
 
@@ -440,7 +509,7 @@ async function broadcastRun(c, data) {
   }
   await clearSession(c.user.tgId);
   await audit(c.user.tgId, 'broadcast', `msg:${data.mid}`, null, { ok, fail });
-  return c.io.edit(text, { reply_markup: kb([back('a:home', '🔙 پنل')]) });
+  return c.io.edit(text, { reply_markup: kb([back('a:home', '↩️ پنل')]) });
 }
 
 // ------------------------------------------------------------ states (text input)
@@ -647,6 +716,14 @@ export async function onCallback(c, parts) {
       await c.io.toast();
       await setSession(c.user.tgId, 'a.cmp');
       return c.io.send('🎯 شماره کمپین (سفارش) را بفرستید:', { reply_markup: kb([CANCEL_ROW]) });
+
+    case 'rl':
+      await c.io.toast();
+      return requestList(c, a1, Math.max(0, Number(a2) || 0));
+    case 'rv':
+      return requestView(c, id);
+    case 'rs':
+      return requestSetStatus(c, id, a2);
 
     case 'po':
       await c.io.toast();

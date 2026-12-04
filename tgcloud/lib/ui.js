@@ -1,23 +1,34 @@
 // Button labels, keyboards and small formatting helpers.
 
 import { fa } from './digits.js';
+import { jalaliDate } from './time.js';
 
 export const B = {
-  NEW_ORDER: '🚀 ثبت سفارش جدید',
-  WALLET: '👛 کیف پول',
-  MY_ORDERS: '📋 سفارش‌های من',
-  REPORTS: '📊 گزارش‌ها',
-  PRICES: '💲 تعرفه‌ها',
-  REFERRAL: '👥 زیرمجموعه‌گیری',
-  CHANNELS: '📢 کانال‌های من',
-  HELP: '🧑‍🏫 راهنما',
-  SUPPORT: '💬 پشتیبانی',
-  ADMIN: '🛠 پنل مدیریت',
+  NEW_REQUEST: '🚀 ثبت درخواست تبلیغ',
+  MY_REQUESTS: '📋 درخواست‌های من',
+  REFERRAL: '🤝 دعوت دوستان',
+  HELP: '📖 راهنما',
+  SUPPORT: '🎧 پشتیبانی',
+  ADMIN: '⚙️ پنل مدیریت',
   CANCEL: '✖️ انصراف',
   PICK_USER: '👤 انتخاب کاربر از مخاطبین',
 };
 
 export const MENU_BUTTONS = new Set(Object.values(B).filter((v) => v !== B.PICK_USER && v !== B.CANCEL));
+
+// Labels of the old menu that may still sit on users' keyboards: each one opens its new place.
+export const LEGACY_BUTTONS = {
+  '🚀 ثبت سفارش جدید': B.NEW_REQUEST,
+  '📋 سفارش‌های من': B.MY_REQUESTS,
+  '👥 زیرمجموعه‌گیری': B.REFERRAL,
+  '🧑‍🏫 راهنما': B.HELP,
+  '💬 پشتیبانی': B.SUPPORT,
+  '🛠 پنل مدیریت': B.ADMIN,
+  '👛 کیف پول': null,
+  '📊 گزارش‌ها': null,
+  '💲 تعرفه‌ها': null,
+  '📢 کانال‌های من': null,
+};
 
 export const STYLE = { PRIMARY: 'primary', SUCCESS: 'success', DANGER: 'danger' };
 
@@ -33,10 +44,8 @@ export const kb = (rows) => ({ inline_keyboard: rows.filter((r) => r && r.length
 
 export function mainMenu(isAdmin) {
   const rows = [
-    [{ text: B.NEW_ORDER, style: STYLE.SUCCESS }],
-    [B.WALLET, B.MY_ORDERS],
-    [B.REPORTS, B.PRICES],
-    [B.REFERRAL, B.CHANNELS],
+    [{ text: B.NEW_REQUEST, style: STYLE.SUCCESS }],
+    [B.MY_REQUESTS, B.REFERRAL],
     [B.HELP, B.SUPPORT],
   ];
   if (isAdmin) rows.push([{ text: B.ADMIN, style: STYLE.PRIMARY }]);
@@ -74,19 +83,7 @@ export const LINE = '➖➖➖➖➖➖➖➖➖➖';
 /** Persian date + time in Tehran, falling back to UTC ISO if Intl lacks the calendar. */
 export function faDate(unix) {
   if (!unix) return '—';
-  const d = new Date(unix * 1000);
-  try {
-    return new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
-      timeZone: 'Asia/Tehran',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(d);
-  } catch {
-    return fa(d.toISOString().slice(0, 16).replace('T', ' '));
-  }
+  return jalaliDate(Number(unix), { withTime: true }).replace('، ', ' | '); // ۱۳ آذر ۱۴۰۵ | ۱۹:۰۷
 }
 
 /** Row of ◀️ ▶️ buttons for a paged list. */

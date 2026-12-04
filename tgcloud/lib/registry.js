@@ -53,7 +53,7 @@ export const REGISTRY = [
   def('deposit.address.bep20', 'آدرس کیف پول BEP20', 'آدرس USDT روی BEP20 که کاربران به آن واریز می‌کنند', 'address_bep20', '', GLOBAL_ONLY, { required: true }),
   def('deposit.min.tron', 'حداقل شارژ TRON', 'کمترین مبلغ واریز روی TRON', 'usdt', 0, GLOBAL_ONLY, { required: true }),
   def('deposit.min.bep20', 'حداقل شارژ BEP20', 'کمترین مبلغ واریز روی BEP20', 'usdt', 0, GLOBAL_ONLY, { required: true }),
-  def('referral.percent', 'درصد معرف', 'درصدی از هزینه سفارش تکمیل‌شده زیرمجموعه که به معرف می‌رسد (از سهم پلتفرم)', 'percent', '0', GLOBAL_ONLY),
+  def('referral.percent', 'درصد پورسانت معرف', 'درصدی از مبلغ تبلیغ انجام‌شده زیرمجموعه که به معرف می‌رسد (تیم دستی پرداخت می‌کند). صفر یعنی پورسانت نمایش داده نشود', 'percent', '0', GLOBAL_ONLY),
   def('support.username', 'یوزرنیم پشتیبانی', 'یوزرنیم تلگرام پشتیبانی، بدون @', 'username', '', GLOBAL_ONLY, { required: true }),
   def('bridge.peer_bot', 'ربات نمایش‌دهنده', 'یوزرنیم ربات نمایش‌دهنده (شبکه) که کمپین‌ها برایش فرستاده می‌شود و رویدادهای جوین را می‌فرستد. خالی یعنی خاموش', 'username', 'AdsRoshabot', GLOBAL_ONLY),
   def('bridge.secret', 'کلید مشترک دو ربات', 'اختیاری: همان bridge.secret ربات نمایش‌دهنده (حداقل ۳۲ کاراکتر). اگر تنظیم شود پیام‌های بین دو ربات امضا و بررسی می‌شوند', 'secret', '', GLOBAL_ONLY),
@@ -93,7 +93,23 @@ export const REGISTRY = [
   def('proxy.price', 'قیمت هر ۱۰۰۰ کانکشن در ساعت', 'قیمت اسپانسری پروکسی برای تبلیغ‌دهنده', 'usdt', 0, GLOBAL_ONLY, { required: true }),
   def('proxy.days_ahead', 'رزرو پروکسی تا چند روز آینده', 'چند روز آینده برای انتخاب نمایش داده شود', 'int', 7, GLOBAL_ONLY),
   def('tg_ads.min_budget', 'حداقل بودجه تلگرام ادز', 'کمترین بودجه قابل سفارش', 'usdt', 0, GLOBAL_ONLY, { required: true }),
+  // ---- Requests (the bot takes requests; price is agreed with the team) ----
+  def('request.contact', 'آیدی هماهنگی', 'یوزرنیم کارشناسی که تبلیغ‌دهنده برای قیمت و هماهنگی به او پیام می‌دهد، بدون @. خالی یعنی همان یوزرنیم پشتیبانی', 'username', '', GLOBAL_ONLY),
+  def('request.categories', 'دسته‌های کانال تبلیغ‌دهنده', 'دسته‌هایی که تبلیغ‌دهنده هنگام ثبت درخواست انتخاب می‌کند (قیمت بر اساس دسته توافق می‌شود)', 'str_list', ['ارز دیجیتال و بازار مالی', 'عمومی'], GLOBAL_ONLY),
 ];
+
+// The bot no longer sells, charges or takes deposits: these settings stay in place (admin buttons
+// refer to settings by position) but are hidden from the panel.
+const RETIRED = new Set([
+  'network.tron.enabled', 'network.bep20.enabled', 'deposit.address.tron', 'deposit.address.bep20', 'deposit.min.tron',
+  'deposit.min.bep20', 'transfer.enabled', 'ads.categories', 'ads.banned_categories', 'price.per_unit',
+  'order.min_qty', 'order.max_qty', 'guarantee.enabled', 'guarantee.days', 'speed.per_hour', 'speed.per_day',
+  'targeting.categories', 'targeting.media_types', 'grade.A', 'grade.B', 'grade.C', 'view.price', 'daily.time.day',
+  'daily.time.prenight', 'daily.time.night', 'daily.night_end', 'daily.days_ahead', 'daily.price.day',
+  'daily.price.prenight', 'daily.price.night', 'proxy.price', 'proxy.days_ahead', 'tg_ads.min_budget',
+  'request.categories', // the team checks the channel itself; no category step
+]);
+for (const d of REGISTRY) if (RETIRED.has(d.key)) d.hidden = true;
 
 export const BY_KEY = Object.fromEntries(REGISTRY.map((d) => [d.key, d]));
 if (Object.keys(BY_KEY).length !== REGISTRY.length) throw new Error('duplicate setting key');

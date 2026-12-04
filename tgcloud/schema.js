@@ -162,3 +162,22 @@ export const bridgeLog = table('bridge_log', {
 }, (t) => ({
   createdIdx: index('idx_bridge_log_created').on(t.createdAt),
 }));
+
+// Advertising requests: the advertiser names the ad type, channel and category; the team
+// negotiates the price and runs the campaign outside the bot.
+export const requests = table('requests', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  userId: integer('user_id').notNull(),
+  adType: text('ad_type').notNull(),
+  target: text('target').notNull().default(''), // @channel or link
+  title: text('title').notNull().default(''), // channel title when it could be looked up
+  category: text('category').notNull().default(''),
+  note: text('note').notNull().default(''),
+  status: text('status').notNull().default('new'), // new | talking | done | closed
+  handledBy: integer('handled_by'),
+  createdAt: integer('created_at').notNull().default(0),
+  updatedAt: integer('updated_at').notNull().default(0),
+}, (t) => ({
+  userIdx: index('idx_requests_user').on(t.userId, t.id),
+  statusIdx: index('idx_requests_status').on(t.status, t.id),
+}));
